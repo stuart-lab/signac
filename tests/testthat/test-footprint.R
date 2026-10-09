@@ -47,7 +47,8 @@ test_that("Footprint works end-to-end", {
     compute.expected = FALSE, genome = genome
   )
   test_df <- GetFootprintData(object = test_atac, features = c("MA0031.1"))
-  expect_equal(sum(test_df$count), 1008, tolerance = 1e-3)
+  # insertions are counted at base raw + 1
+  expect_equal(sum(test_df$count), 1052, tolerance = 1e-3)
 
   test_width <- length(pwm[[1]]) +
     RegionAggr(test_atac)[[1]]@upstream +
@@ -433,4 +434,41 @@ test_that("MultiRegionCutMatrix reads across fragment files with disjoint seqnam
   expect_setequal(rownames(x = cm), c(cells.a, cells.b))
   expect_gt(sum(cm[cells.a, ]), 0)
   expect_gt(sum(cm[cells.b, ]), 0)
+})
+
+test_that("Expected insertions use the hexamer of the observed column's base", {
+  skip_if_not_installed("Biostrings")
+  hexamers <- names(Biostrings::oligonucleotideFrequency(
+    x = Biostrings::DNAString("A"), width = 6
+  ))
+  set.seed(42)
+  bias <- setNames(runif(n = length(hexamers)), hexamers)
+  region.start <- 20001
+  region.end <- 20200
+  plus <- GRanges("chr1", IRanges(region.start, region.end), strand = "+")
+  minus <- GRanges("chr1", IRanges(region.start, region.end), strand = "-")
+
+  seqs <- Signac:::GetHexSequence(genome = genome, regions = c(plus))
+  expected.plus <- Signac:::FindExpectedInsertions(
+    dna.sequence = seqs, bias = bias, verbose = FALSE
+  )
+  expect_length(expected.plus, width(plus))
+
+  # the bias of the hexamer that InsertionBias() assigns to an insertion at
+  # each base of the window, which the observed column j counts
+  bases <- region.start:region.end
+  hex <- as.character(Biostrings::getSeq(
+    x = genome,
+    GRanges("chr1", IRanges(start = bases - 3, end = bases + 2))
+  ))
+  reference <- unname(bias[hex])
+  expect_equal(expected.plus / expected.plus[[1]], reference / reference[[1]])
+
+  # the same region on the minus strand reads the same hexamers in reverse,
+  # matching the reversed observed columns
+  expected.minus <- Signac:::FindExpectedInsertions(
+    dna.sequence = Signac:::GetHexSequence(genome = genome, regions = minus),
+    bias = bias, reverse = TRUE, verbose = FALSE
+  )
+  expect_equal(expected.minus, rev(expected.plus))
 })
