@@ -69,10 +69,12 @@ If NULL, use the active cell identities}
 \value{
 Returns a list containing two elements:
 \itemize{
-\item \code{matrix}: a named list of region by position matrices, one for each group
-of cells, with the name of each element corresponding to the group identity.
+\item \code{matrix}: a named list of sparse region by position matrices
+(\code{dgCMatrix}), one for each group of cells, with the name of each element
+corresponding to the group identity.
 \item \code{parameters}: a list of function parameters "upstream", "downstream" and
-"cells".
+"cells". When called on a Seurat object, this also contains "assay", the
+name of the assay used.
 This is the input data format required by the \code{\link[=RegionHeatmap]{RegionHeatmap()}} and
 \code{\link[=RegionPlot]{RegionPlot()}} functions, or you can extract the data matrix for other
 plotting or downstream processing steps

@@ -18,12 +18,14 @@ RegionPlot(
 \arguments{
 \item{object}{The output of \code{\link[=RegionMatrix]{RegionMatrix()}}: a list containing two elements:
 \itemize{
-\item \code{matrix}: a named list of region by position matrices, one for each group
-of cells, with the name of each element corresponding to the group identity.
-\item \code{parameters}: a list of function parameters "upstream", "downstream" and
-"cells".
-Optionally, a list of such lists can be supplied for multi-assay plotting. In
-this case, the name of each element should correspond to the assay name.
+\item \code{matrix}: a named list of region by position matrices (sparse or dense),
+one for each group of cells, with the name of each element corresponding to
+the group identity.
+\item \code{parameters}: a list of function parameters "upstream", "downstream",
+"cells" and, optionally, "assay".
+Optionally, a list of such lists can be supplied for multi-assay plotting.
+Each element is labelled by its name in the list, or, if the list is
+unnamed, by the "assay" parameter stored by \code{\link[=RegionMatrix]{RegionMatrix()}}.
 }}
 
 \item{idents}{Cell identities to include. Note that cells cannot be
