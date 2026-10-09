@@ -151,7 +151,7 @@ function.
 tile_plot <- TilePlot(
   object = pbmc,
   region = roi,
-  idents = c("CD4 Memory", "CD8 Effector")
+  idents = c("CD4 Memory", "CD8 effector")
 )
 tile_plot
 ```
@@ -338,6 +338,46 @@ MultiCoveragePlot(
   peaks = TRUE,
   links = "demo2"
 )
+```
+
+## Plotting signal across many regions
+
+The plots above show a single genomic region at a time. To see how
+accessibility varies around a set of regions, such as transcription start sites
+(TSSs) or transcription factor binding sites, we can first count Tn5 insertions
+around the centre of each region using `RegionMatrix()`. Regions are oriented
+by strand, so upstream is always to the left in the resulting plots.
+
+Here we take a random sample of 1,000 protein-coding gene TSSs and count
+insertions within 3 kb of each TSS, for three cell types.
+
+```{r message=FALSE, warning=FALSE}
+tss <- GetTSSPositions(ranges = Annotation(pbmc))
+tss <- tss[sample(x = length(tss), size = 1000)]
+
+tss_matrix <- RegionMatrix(
+  object = pbmc,
+  regions = tss,
+  idents = c("CD4 Naive", "CD14+ Monocytes", "NK dim")
+)
+```
+
+The output of `RegionMatrix()` can be plotted using `ReginoHeatmap()` or 
+`RegionPlot()`.
+
+`RegionHeatmap()` displays the insertion counts for each region as a heatmap,
+with one panel per group of cells. Regions are sorted by their total signal
+across all groups, so rows line up between panels.
+
+```{r fig.height=6, message=FALSE, warning=FALSE}
+RegionHeatmap(tss_matrix)
+```
+
+`RegionPlot()` sums the signal across all regions to show the average profile
+for each group of cells.
+
+```{r fig.height=4, message=FALSE, warning=FALSE}
+RegionPlot(tss_matrix)
 ```
 
 <details>
