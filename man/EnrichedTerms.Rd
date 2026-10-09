@@ -10,7 +10,7 @@ EnrichedTerms(
   group.by = NULL,
   assay = NULL,
   var.features = TRUE,
-  scoreType = "std",
+  scoreType = "pos",
   direction = c("up", "down", "both"),
   top.n = NULL,
   padj.cutoff = 0.05,

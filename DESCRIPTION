@@ -21,7 +21,7 @@ Description: A framework for the analysis and exploration of single-cell chromat
     and normalization, visualization, and DNA sequence motif analysis.
     Reference: Stuart et al. (2021) <doi:10.1038/s41592-021-01282-5>.
 Depends:
-    R (>= 4.1.0),
+    R (>= 4.5.0),
     methods
 License: MIT + file LICENSE
 SystemRequirements: Python (>= 3.10) and the Python package alphagenome
