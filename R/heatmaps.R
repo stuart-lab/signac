@@ -129,8 +129,6 @@ RegionMatrix.default <- function(
     from.midpoint = TRUE
   ))
 
-  total_bases <- upstream + downstream
-
   # separate matrix for each group of cells
   matlist <- list()
   unique.groups <- as.character(x = unique(x = group.by))
@@ -189,8 +187,11 @@ RegionMatrix.default <- function(
         # subtract start from fragment position
         on_plus <- as.logical(strand(x = regions.use[j]) == "+" |
                                 strand(x = regions.use[j]) == "*")
-        res_region$start <- res_region$start - start(x = regions.use[j])
-        res_region$end <- res_region$end - start(x = regions.use[j])
+        # insertion base is raw + 1 (see GetHexSequence); column 1 of the
+        # + strand window is start(region), so column = raw + 1 - start + 1
+        offset <- start(x = regions.use[j]) - 2
+        res_region$start <- res_region$start - offset
+        res_region$end <- res_region$end - offset
 
         # positions outside the window are ignored by tabulate() below, so
         # they are not filtered here. Dropping whole fragments that had one
@@ -210,9 +211,9 @@ RegionMatrix.default <- function(
               startpos <- subfrag$start
               endpos <- subfrag$end
             } else {
-              # reverse for minus strand
-              startpos <- total_bases - subfrag$start
-              endpos <- total_bases - subfrag$end
+              # reverse for minus strand: column k is end(region) - k + 1
+              startpos <- ncol.mat - subfrag$start + 1
+              endpos <- ncol.mat - subfrag$end + 1
             }
             # accumulate insertions per position. tabulate() ignores indices
             # <= 0 and > nbins, clipping positions outside the window

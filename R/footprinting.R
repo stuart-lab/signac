@@ -429,15 +429,12 @@ InsertionBias.ChromatinAssay5 <- function(
   }
   chr.use <- as.character(x = seqnames(x = region))
   reads <- MultiGetReadsInRegion(object = object, region = region)
+  raw <- c(reads$start, reads$end)
   insertions <- GRanges(
     seqnames = c(reads$chr, reads$chr),
-    ranges = IRanges(
-      start = c(reads$start, reads$end),
-      width = 1
-    ),
+    ranges = IRanges(start = raw - 2, end = raw + 3),
     strand = "+"
   )
-  insertions <- Extend(x = insertions, upstream = 3, downstream = 2)
   sequences <- as.vector(x = Biostrings::getSeq(x = genome, insertions))
   seq.freq <- table(sequences)
   # remove sequences containing non-ATCG characters
@@ -486,6 +483,22 @@ InsertionBias.Seurat <- function(
 
 ####### Not exported #######
 
+# Extract the 6-base sequence surrounding a set of regions
+#
+# @param genome A genome object supported by `Biostrings::getSeq()`
+# @param regions A GRanges object with all regions the same width
+# @return A DNAStringSet
+#' @importFrom GenomicRanges GRanges start end seqnames
+#' @importFrom IRanges IRanges
+GetHexSequence <- function(genome, regions) {
+  hex.ranges <- GRanges(
+    seqnames = seqnames(x = regions),
+    ranges = IRanges(start = start(x = regions) - 3L, end = end(x = regions) + 2L),
+    strand = "+"
+  )
+  return(Biostrings::getSeq(x = genome, hex.ranges))
+}
+
 # Positions making up the left and right flanks of a position matrix or vector
 # @param n Total number of positions
 # @param background Number of positions to take from each end
@@ -512,17 +525,32 @@ BackgroundMeanNorm <- function(x, background = 50) {
 
 # Find the expected number of insertions over a set of genomic regions
 # given the DNA sequences and the insertion bias of Tn5 for the experiment
-# @param dna.sequence A set of DNA sequences
+# @param dna.sequence A set of + strand DNA sequences from
+# [GetHexSequence()]
 # @param bias A vector describing Tn5 insertion frequency at each hexamer
+# @param reverse Logical vector, one per sequence. If TRUE, positions are read
+# in reverse order, matching the column reversal of minus strand regions in
+# the observed insertion matrix. If NULL, no sequences are reversed.
 # @param verbose Display messages
 #' @importFrom Matrix sparseMatrix
 #' @importFrom Matrix colSums
 #' @importFrom IRanges width narrow
-FindExpectedInsertions <- function(dna.sequence, bias, verbose = TRUE) {
+FindExpectedInsertions <- function(
+  dna.sequence,
+  bias,
+  reverse = NULL,
+  verbose = TRUE
+) {
   if (verbose) {
     message("Computing base composition at motif sites")
   }
-  total.hexamer.positions <- width(x = dna.sequence)[[1]] - 6
+  # GetHexSequence() pads each region with 3 bases upstream and 2
+  # downstream, so a sequence of width W + 5 holds W hexamers
+  total.hexamer.positions <- width(x = dna.sequence)[[1]] - 5
+  reverse <- reverse %||% rep(FALSE, length(x = dna.sequence))
+  if (length(x = reverse) != length(x = dna.sequence)) {
+    stop("reverse must have one value per sequence")
+  }
   hex.key <- seq_along(along.with = bias)
   names(hex.key) <- names(bias)
 
@@ -545,7 +573,13 @@ FindExpectedInsertions <- function(dna.sequence, bias, verbose = TRUE) {
 
   for (jj in seq_len(length.out = total.hexamer.positions)) {
     # resize dna string set
-    resized <- narrow(x = dna.sequence, start = jj, width = 6)
+    # column jj of a minus strand region is genomic position W - jj + 1
+    hex.start <- ifelse(
+      test = reverse,
+      yes = total.hexamer.positions - jj + 1,
+      no = jj
+    )
+    resized <- narrow(x = dna.sequence, start = hex.start, width = 6)
     resized <- as.character(x = resized)
     # need to remove any that contain N
     resized <- resized[!grepl(pattern = "N", x = resized)]
@@ -667,6 +701,7 @@ GetMotifSize <- function(
 # @param in.peaks Restrict to motifs in peaks
 #' @importFrom IRanges width subsetByOverlaps
 #' @importFrom BiocGenerics sort
+#' @importFrom GenomicRanges strand
 RunFootprint <- function(
   object,
   genome,
@@ -706,29 +741,23 @@ RunFootprint <- function(
     upstream = upstream,
     downstream = downstream
   )
-  if (verbose) {
-    message("Computing observed Tn5 insertions per base")
-  }
-  dna.sequence <- Biostrings::getSeq(x = genome, Extend(
-    x = regions,
-    upstream = 3,
-    downstream = 3
-  ))
   if (compute.expected) {
     bias <- Bias(object = object)
     if (is.null(x = bias)) {
       stop("Insertion bias not computed")
     } else {
-      # add three bases each side here so we can get the hexamer frequencies
-      # for every position
       expected.insertions <- FindExpectedInsertions(
-        dna.sequence = dna.sequence,
+        dna.sequence = GetHexSequence(genome = genome, regions = regions),
         bias = bias,
+        reverse = as.vector(x = strand(x = regions) == "-"),
         verbose = verbose
       )
     }
   } else {
-    expected.insertions <- rep(1, width(x = dna.sequence)[[1]] - 6)
+    expected.insertions <- rep(1, width(x = regions)[[1]])
+  }
+  if (verbose) {
+    message("Computing observed Tn5 insertions per base")
   }
 
   # count insertions at each position for each cell

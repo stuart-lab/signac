@@ -1620,7 +1620,9 @@ SingleFileCutMatrix <- function(
       dims = c(length(x = cells), width(x = region)[[1]])
     )
   } else {
-    fragstarts <- start.lookup[fragments$ident] + 1
+    # fragment start and end values are 0-based, so each insertion is at base value + 1
+    # Column j is base start(region) + j - 1, so column = value - start(region) + 2
+    fragstarts <- start.lookup[fragments$ident] - 2
     cut.df <- data.frame(
       position = c(fragments$start, fragments$end) - fragstarts,
       cell = c(fragments$cell, fragments$cell),
@@ -1856,13 +1858,15 @@ CreateRegionPileupMatrix <- function(
 
   # reverse minus strand and add together
   if (is.null(x = cut.matrix.plus)) {
-    full.matrix <- cut.matrix.minus[, rev(x = colnames(x = cut.matrix.minus))]
+    full.matrix <- cut.matrix.minus[
+      , rev(x = colnames(x = cut.matrix.minus)), drop = FALSE
+    ]
   } else if (is.null(x = cut.matrix.minus)) {
     full.matrix <- cut.matrix.plus
   } else {
-    cut.matrix.minus <- cut.matrix.minus[, rev(
-      x = colnames(x = cut.matrix.minus)
-    )]
+    cut.matrix.minus <- cut.matrix.minus[
+      , rev(x = colnames(x = cut.matrix.minus)), drop = FALSE
+    ]
     if (!identical(
       x = rownames(x = cut.matrix.plus), y = rownames(x = cut.matrix.minus)
     )) {
