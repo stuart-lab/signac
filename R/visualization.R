@@ -1635,8 +1635,10 @@ RegionHeatmap <- function(
       }
     }
 
-    # fix bin label
-    df$bin <- (df$bin - (upstream / window)) * window
+    # label each bin by its centre. Matrix column c is position
+    # c - upstream - 1, and bin k sums columns (k - 1) * window + 1 to
+    # k * window
+    df$bin <- (df$bin - 1) * window - upstream + (window - 1) / 2
     df$name <- as.numeric(x = df$name)
     df$assay <- assay[[j]]
 
@@ -1824,8 +1826,10 @@ RegionPlot <- function(
       }
     }
 
-    # fix bin label
-    df$bin <- (df$bin - (upstream / window)) * window
+    # label each bin by its centre. Matrix column c is position
+    # c - upstream - 1, and bin k sums columns (k - 1) * window + 1 to
+    # k * window
+    df$bin <- (df$bin - 1) * window - upstream + (window - 1) / 2
 
     df$assay <- assay[[j]]
     all.assay <- rbind(all.assay, df)
@@ -4319,8 +4323,10 @@ ComputeTile <- function(
 
   smoothed$group <- groups[smoothed$name]
   smoothed$idx <- cell.idx[smoothed$name]
+  # label each bin by its centre. Columns are genomic positions and bin k sums
+  # columns (k - 1) * window + 1 to k * window
   smoothed$bin <- (smoothed$bin - 1) * window +
-    as.numeric(x = colnames(x = cutmatrix)[[1]])
+    as.numeric(x = colnames(x = cutmatrix)[[1]]) + (window - 1) / 2
   return(smoothed)
 }
 
