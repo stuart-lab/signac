@@ -105,6 +105,7 @@ the distance parameter now checks the distance to any gene TSS, not just the TSS
 of the longest transcript; `score_cutoff` parameter renamed to `cor.cutoff`;
 output includes the distance to the gene TSS, the fraction of the peak that
 overlaps the gene, and whether the gene is the closest gene to the peak.
+* Raised the R dependency to >=4.5. 
 
 # Signac 1.17.1
 
