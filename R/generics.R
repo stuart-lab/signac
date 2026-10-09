@@ -546,10 +546,12 @@ RegionAggNames <- function(object, ...) {
 #' @param object A Seurat or [ChromatinAssay5-class] object
 #' @param ... Arguments passed to other methods
 #' @return Returns a list containing two elements:
-#' - `matrix`: a named list of region by position matrices, one for each group
-#' of cells, with the name of each element corresponding to the group identity.
-#' - `parameters`: a list of function parameters "upstream", "downstream" and 
-#' "cells".
+#' - `matrix`: a named list of sparse region by position matrices
+#' (`dgCMatrix`), one for each group of cells, with the name of each element
+#' corresponding to the group identity.
+#' - `parameters`: a list of function parameters "upstream", "downstream" and
+#' "cells". When called on a Seurat object, this also contains "assay", the
+#' name of the assay used.
 #' This is the input data format required by the [RegionHeatmap()] and
 #' [RegionPlot()] functions, or you can extract the data matrix for other
 #' plotting or downstream processing steps

@@ -1467,12 +1467,14 @@ globalVariables(
 #' Plot fragment counts within a set of regions.
 #'
 #' @param object The output of [RegionMatrix()]: a list containing two elements:
-#' - `matrix`: a named list of region by position matrices, one for each group
-#' of cells, with the name of each element corresponding to the group identity.
-#' - `parameters`: a list of function parameters "upstream", "downstream" and
-#' "cells".
-#' Optionally, a list of such lists can be supplied for multi-assay plotting. In
-#' this case, the name of each element should correspond to the assay name.
+#' - `matrix`: a named list of region by position matrices (sparse or dense),
+#' one for each group of cells, with the name of each element corresponding to
+#' the group identity.
+#' - `parameters`: a list of function parameters "upstream", "downstream",
+#' "cells" and, optionally, "assay".
+#' Optionally, a list of such lists can be supplied for multi-assay plotting.
+#' Each element is labelled by its name in the list, or, if the list is
+#' unnamed, by the "assay" parameter stored by [RegionMatrix()].
 #' @param window Smoothing window to apply
 #' @param normalize Normalize by number of cells in each group
 #' @param order Order regions by the total number of fragments in the region
@@ -1504,7 +1506,7 @@ globalVariables(
 #'
 #' @return Returns a ggplot2 object
 #'
-#' @importFrom RcppRoll roll_sum
+#' @importFrom Matrix sparseMatrix
 #' @importFrom tidyselect all_of
 #' @importFrom tidyr pivot_longer
 #' @importFrom ggplot2 ggplot aes facet_wrap geom_raster guides theme .data vars element_blank element_text scale_fill_gradient ylab guide_legend xlab
@@ -1529,9 +1531,7 @@ RegionHeatmap <- function(
   nrow = NULL
 ) {
   # for multiassay support
-  if ("parameters" %in% names(x = object)) {
-    object <- list("default" = object)
-  }
+  object <- NameRegionMatrixList(object = object)
   assay <- names(x = object)
 
   if (is.null(x = cols)) {
@@ -1606,14 +1606,18 @@ RegionHeatmap <- function(
         guide.label <- "Fragment\ncount"
       }
 
-      smoothed <- apply(
-        X = m,
-        MARGIN = 1,
-        FUN = roll_sum,
-        n = window,
-        by = window
+      # sum positions into bins of width window, keeping the matrix sparse.
+      # bin k covers columns (k - 1) * window + 1 to k * window, and any
+      # trailing columns that do not fill a whole bin are dropped
+      n.bins <- ncol(x = m) %/% window
+      bin.matrix <- sparseMatrix(
+        i = seq_len(length.out = n.bins * window),
+        j = rep(x = seq_len(length.out = n.bins), each = window),
+        x = 1,
+        dims = c(ncol(x = m), n.bins)
       )
-      # create dataframe
+      smoothed <- as.matrix(x = t(x = m %*% bin.matrix))
+      # create dataframe: one row per bin, one column per region
       smoothed <- as.data.frame(x = smoothed)
       colnames(smoothed) <- seq_len(length.out = ncol(x = smoothed))
 
@@ -1683,7 +1687,8 @@ RegionHeatmap <- function(
       geom_raster() +
       theme_browser(legend = TRUE) +
       ylab("Region") +
-      ggtitle(assay[[i]]) +
+      # only label the assay when comparing several, e.g. for NTT-seq
+      ggtitle(if (length(x = assay) > 1) assay[[i]] else NULL) +
       scale_fill_gradient(
         low = "white",
         high = colors_all[[assay[[i]]]],
@@ -1717,12 +1722,14 @@ RegionHeatmap <- function(
 #' Plot fragment counts within a set of regions.
 #'
 #' @param object The output of [RegionMatrix()]: a list containing two elements:
-#' - `matrix`: a named list of region by position matrices, one for each group
-#' of cells, with the name of each element corresponding to the group identity.
-#' - `parameters`: a list of function parameters "upstream", "downstream" and
-#' "cells".
-#' Optionally, a list of such lists can be supplied for multi-assay plotting. In
-#' this case, the name of each element should correspond to the assay name.
+#' - `matrix`: a named list of region by position matrices (sparse or dense),
+#' one for each group of cells, with the name of each element corresponding to
+#' the group identity.
+#' - `parameters`: a list of function parameters "upstream", "downstream",
+#' "cells" and, optionally, "assay".
+#' Optionally, a list of such lists can be supplied for multi-assay plotting.
+#' Each element is labelled by its name in the list, or, if the list is
+#' unnamed, by the "assay" parameter stored by [RegionMatrix()].
 #' @param window Smoothing window to apply
 #' @param normalize Normalize by number of cells in each group
 #' @param upstream Number of bases to include upstream of region. If NULL, use
@@ -1763,9 +1770,7 @@ RegionPlot <- function(
   nrow = NULL
 ) {
   # for multiassay support
-  if ("parameters" %in% names(x = object)) {
-    object <- list("default" = object)
-  }
+  object <- NameRegionMatrixList(object = object)
   assay <- names(x = object)
 
   all.assay <- data.frame()
@@ -1860,6 +1865,10 @@ RegionPlot <- function(
     ) +
     ylab(label = guide.label) +
     xlab("Distance from center (bp)")
+  # only show the assay legend when comparing several, e.g. for NTT-seq
+  if (length(x = unique(x = all.assay$assay)) == 1) {
+    p <- p + guides(color = "none")
+  }
 
   return(p)
 }
@@ -4535,4 +4544,29 @@ record_overlapping <- function(
     names(x = idx) <- gr$tx_id
   }
   return(idx)
+}
+
+# Label a RegionMatrix result, or a list of them, by assay
+#
+# A single RegionMatrix() result is wrapped in a list. Unnamed elements are
+# named by the assay stored in their parameters, falling back to "default"
+# when no assay was recorded (for example, when RegionMatrix() was called on an
+# assay rather than a Seurat object).
+#
+# @param object The output of RegionMatrix(), or a list of such outputs
+# @return A named list of RegionMatrix() outputs
+NameRegionMatrixList <- function(object) {
+  if ("parameters" %in% names(x = object)) {
+    object <- list(object)
+  }
+  list.names <- names(x = object) %||% rep("", length(x = object))
+  stored <- vapply(
+    X = object,
+    FUN = function(x) x$parameters$assay %||% "default",
+    FUN.VALUE = character(1)
+  )
+  unnamed <- is.na(x = list.names) | list.names == ""
+  list.names[unnamed] <- stored[unnamed]
+  names(x = object) <- make.unique(names = list.names)
+  return(object)
 }

@@ -45,6 +45,7 @@ RegionMatrix.Seurat <- function(
     verbose = verbose,
     ...
   )
+  mat$parameters$assay <- assay
   return(mat)
 }
 
@@ -100,6 +101,7 @@ RegionMatrix.ChromatinAssay5 <- function(
 #' @importFrom Rsamtools TabixFile scanTabix seqnamesTabix
 #' @importFrom Seqinfo seqnames
 #' @importFrom fastmatch fmatch
+#' @importFrom Matrix sparseMatrix
 RegionMatrix.default <- function(
   object,
   regions,
@@ -129,33 +131,21 @@ RegionMatrix.default <- function(
     from.midpoint = TRUE
   ))
 
-  # separate matrix for each group of cells
-  matlist <- list()
+  # each group of cells gets a region x position matrix. Insertions are
+  # collected as (row, column, group) triplets across all fragment files and
+  # summed into sparse matrices at the end
+  ncol.mat <- upstream + downstream + 1
   unique.groups <- as.character(x = unique(x = group.by))
+  unique.groups <- unique.groups[!is.na(x = unique.groups)]
+  triplets <- list()
 
   for (i in seq_along(along.with = object)) {
-    tmplist <- list()
-
     # open tabix connection
     fragfile <- GetFragmentData(object = object[[i]], slot = "file.path")
     fragindex <- GetFragmentData(object = object[[i]], slot = "file.index")
     cellnames <- GetFragmentData(object = object[[i]], slot = "cells")
     tabix.file <- TabixFile(file = fragfile, index = fragindex)
     open(con = tabix.file)
-
-    # initialize empty matrix for each group of cells
-    # each row is region
-    # each column is a base in region
-    # (TODO: implement window sum to reduce size of matrix)
-    ncol.mat <- upstream + downstream + 1
-    for (j in unique.groups) {
-      # TODO make this dgCMatrix instead
-      tmplist[[j]] <- matrix(
-        data = 0,
-        nrow = length(x = regions),
-        ncol = ncol.mat
-      )
-    }
 
     # remove regions on sequences that aren't in this fragment file, otherwise
     # scanTabix aborts. orig.idx maps back to the input regions so that each
@@ -180,61 +170,52 @@ RegionMatrix.default <- function(
       res <- TabixOutputToDataFrame(
         reads = frags, record.ident = TRUE
       )
+      if (nrow(x = res) > 0) {
+        # map file barcodes to object cell names, then to groups. Fragments
+        # from cells outside group.by are dropped
+        obj.cells <- names(x = cellnames)[fmatch(x = res$cell, table = cellnames)]
+        groups <- as.character(x = group.by[obj.cells])
+        keep <- !is.na(x = groups)
+        res <- res[keep, , drop = FALSE]
+        groups <- groups[keep]
 
-      # assign counts to cell groups
-      for (j in unique(x = res$ident)) { # for each region
-        res_region <- res[res$ident == j, ]
-        # subtract start from fragment position
-        on_plus <- as.logical(strand(x = regions.use[j]) == "+" |
-                                strand(x = regions.use[j]) == "*")
         # insertion base is raw + 1 (see GetHexSequence); column 1 of the
         # + strand window is start(region), so column = raw + 1 - start + 1
-        offset <- start(x = regions.use[j]) - 2
-        res_region$start <- res_region$start - offset
-        res_region$end <- res_region$end - offset
+        offset <- start(x = regions.use)[res$ident] - 2
+        cols <- c(res$start - offset, res$end - offset)
+        # reverse for minus strand: column k is end(region) - k + 1
+        minus <- rep(
+          x = as.vector(x = strand(x = regions.use) == "-")[res$ident],
+          times = 2
+        )
+        cols[minus] <- ncol.mat - cols[minus] + 1
 
-        # positions outside the window are ignored by tabulate() below, so
-        # they are not filtered here. Dropping whole fragments that had one
-        # end outside the window discarded the in-window insertion too
-        for (cell in unique.groups) {
-          cells.keep <- names(x = group.by[group.by == cell])
-          subfrag <- res_region[
-            fmatch(
-              x = res_region$cell,
-              table = cellnames[cells.keep],
-              nomatch = 0L
-            ) > 0, ,
-            drop = FALSE
-          ]
-          if (nrow(x = subfrag) > 0) {
-            if (on_plus) {
-              startpos <- subfrag$start
-              endpos <- subfrag$end
-            } else {
-              # reverse for minus strand: column k is end(region) - k + 1
-              startpos <- ncol.mat - subfrag$start + 1
-              endpos <- ncol.mat - subfrag$end + 1
-            }
-            # accumulate insertions per position. tabulate() ignores indices
-            # <= 0 and > nbins, clipping positions outside the window
-            tmplist[[cell]][orig.idx[j], ] <- tmplist[[cell]][orig.idx[j], ] +
-              tabulate(bin = startpos, nbins = ncol.mat) +
-              tabulate(bin = endpos, nbins = ncol.mat)
-          }
-        }
+        # each fragment contributes two insertions. An insertion outside the
+        # window is dropped without discarding the other end of the fragment
+        in.window <- cols >= 1 & cols <= ncol.mat
+        triplets[[i]] <- data.frame(
+          row = rep(x = orig.idx[res$ident], times = 2)[in.window],
+          col = cols[in.window],
+          group = rep(x = groups, times = 2)[in.window]
+        )
       }
     }
-
-    if (i == 1) {
-      # one fragment file
-      matlist <- tmplist
-    } else {
-      # sum across fragment files
-      for (cell in unique.groups) {
-        matlist[[cell]] <- matlist[[cell]] + tmplist[[cell]]
-      }
-    }
+    close(con = tabix.file)
   }
+
+  # build one sparse matrix per group, summing repeated insertions
+  triplets <- do.call(what = rbind, args = triplets)
+  matlist <- list()
+  for (grp in unique.groups) {
+    use <- if (is.null(x = triplets)) integer(0) else which(triplets$group == grp)
+    matlist[[grp]] <- sparseMatrix(
+      i = triplets$row[use],
+      j = triplets$col[use],
+      x = rep(x = 1, times = length(x = use)),
+      dims = c(length(x = regions), ncol.mat)
+    )
+  }
+
   # get normalization factors
   cells.per.group <- table(group.by, useNA = "always")
   lut <- as.vector(x = cells.per.group)

@@ -87,7 +87,8 @@ test_that("RegionMatrix counts insertions at the window edges", {
   )
   d <- d[d$cb %in% colnames(atac_small) & d$chr == "chr1", ]
   win.start <- 10000 - 300
-  in.window <- function(p) sum((p - win.start) >= 1 & (p - win.start) <= 601)
+  # insertions are at base raw + 1; column 1 is base win.start
+  in.window <- function(p) sum((p + 1 - win.start + 1) >= 1 & (p + 1 - win.start + 1) <= 601)
   expect_equal(
     sum(sapply(rm2$matrix, sum)),
     in.window(d$start) + in.window(d$end)
@@ -259,12 +260,70 @@ test_that("RegionMatrix sums coincident Tn5 insertions", {
 test_that("RegionMatrix keeps + and - strands centre-aligned", {
   # insertion positions symmetric about the region centre (5000): a correct,
   # centre-aligned strand reversal maps this set onto itself, so the plus and
-  # minus matrices must be identical
+  # minus matrices must be identical. Raw coordinates are one less than the
+  # insertion base (raw + 1), so bases 4500, 4800, 5200 and 5500 are used
   frags <- make_indexed_fragments(
-    starts = c(4500, 4800),
-    ends = c(5500, 5200)
+    starts = c(4499, 4799),
+    ends = c(5499, 5199)
   )
   plus <- region_matrix(frags, "+")
   minus <- region_matrix(frags, "-")
   expect_equal(minus, plus)
+})
+
+test_that("RegionMatrix returns sparse matrices matching a direct count", {
+  obj <- setup_obj_frag()
+  regions <- GRanges(
+    seqnames = "chr1",
+    ranges = IRanges(start = c(10000, 180000, 181348, 600000), width = 1),
+    strand = c("+", "-", "+", "-")
+  )
+  up <- 300
+  down <- 200
+  rm <- RegionMatrix(
+    object = obj, regions = regions,
+    upstream = up, downstream = down, verbose = FALSE
+  )
+  expect_gt(sum(sapply(rm$matrix, sum)), 0)
+  for (grp in names(rm$matrix)) {
+    expect_s4_class(rm$matrix[[grp]], "dgCMatrix")
+    expect_equal(dim(rm$matrix[[grp]]), c(length(regions), up + down + 1))
+  }
+
+  # brute-force count: each fragment end is an insertion at base raw + 1,
+  # columns run 5' to 3' in the orientation of the region
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  d <- read.table(
+    gzfile(fpath), sep = "\t",
+    col.names = c("chr", "start", "end", "cb", "n")
+  )
+  groups <- Idents(obj)
+  d <- d[d$chr == "chr1" & d$cb %in% names(groups), ]
+  for (grp in names(rm$matrix)) {
+    dg <- d[groups[d$cb] == grp, ]
+    ins <- c(dg$start, dg$end) + 1
+    expected <- matrix(0, nrow = length(regions), ncol = up + down + 1)
+    for (r in seq_along(regions)) {
+      centre <- start(regions[r])
+      if (as.character(strand(regions[r])) == "+") {
+        col <- ins - (centre - up) + 1
+      } else {
+        col <- (centre + up) - ins + 1
+      }
+      col <- col[col >= 1 & col <= ncol(expected)]
+      expected[r, ] <- tabulate(col, nbins = ncol(expected))
+    }
+    expect_equal(as.matrix(rm$matrix[[grp]]), expected, ignore_attr = TRUE)
+  }
+})
+
+test_that("RegionMatrix gives an all-zero numeric matrix for a group with no insertions", {
+  frags <- make_indexed_fragments(starts = 4500, ends = 4600)
+  region <- GRanges("chr1", IRanges(start = 50000, width = 1), strand = "+")
+  rm <- RegionMatrix(
+    object = frags, regions = region, group.by = c(cell1 = "a"),
+    upstream = 100, downstream = 100, verbose = FALSE
+  )
+  expect_s4_class(rm$matrix$a, "dgCMatrix")
+  expect_equal(sum(rm$matrix$a), 0)
 })
