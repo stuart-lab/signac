@@ -104,7 +104,7 @@ AggregateTiles.default <- function(
   if (sum(x = keep.rows) == 0) {
     stop("No bins found with at least ", min_counts, " counts")
   }
-  bins <- bins[keep.rows, ]
+  bins <- bins[keep.rows, , drop = FALSE]
 
   # join adjacent bins
   if (verbose) {
@@ -262,7 +262,7 @@ GeneActivity <- function(
   gene.key <- transcripts$gene_name
   names(x = gene.key) <- as.character(x = transcripts)
   rownames(x = counts) <- as.vector(x = gene.key[rownames(x = counts)])
-  counts <- counts[rownames(x = counts) != "", ]
+  counts <- counts[rownames(x = counts) != "", , drop = FALSE]
 
   if (isTRUE(x = bpcells)) {
     counts <- AsBPCells(
@@ -372,7 +372,8 @@ GenomeBinMatrix <- function(
 #' [ChromatinAssay5-class] object, the assay's `colnames` are used as the
 #' default. Cell names are matched against the object-level names recorded in
 #' the [Fragment2-class] `cells` slot; file-level barcodes are resolved
-#' internally.
+#' internally. An error is raised if none of the requested cells are recorded
+#' in the [Fragment2-class] `cells` slot.
 #' @param fragtk Use the `fragtk` backend for quantification. `TRUE` (default)
 #' looks up `fragtk` on `PATH`; `FALSE` uses the R implementation; a character
 #' string is interpreted as an explicit path to the `fragtk` executable. The R
@@ -391,9 +392,15 @@ GenomeBinMatrix <- function(
 #' column of `features`. Useful for collapsing exon- or transcript-level
 #' intervals to gene-level counts.
 #' @param keep_all_features By default, features on chromosomes not present in
-#' the fragment file are dropped with a warning. Set `keep_all_features =
-#' TRUE` to keep every feature in `features`; rows for absent chromosomes are
-#' filled with zeros. Only honored by the R backend (`fragtk = FALSE`).
+#' the fragment file are dropped with a warning (when several fragment files
+#' are quantified, a feature is dropped only if its chromosome is absent from
+#' all of them, and a file lacking the chromosome contributes zero counts).
+#' An error is raised if no feature is on a chromosome in the fragment
+#' file(s). Set `keep_all_features = TRUE` to keep every feature in
+#' `features`; rows for absent chromosomes are filled with zeros. Applies to
+#' both the R and `fragtk` backends. With the `fragtk` backend, features can
+#' only be dropped when the fragment file has a tabix index; otherwise all
+#' features are kept.
 #' @param file.index Path to the tabix index (`.tbi` or `.csi`) for the
 #' fragment file. If `NULL`, the index is located automatically from the
 #' fragment file path (preferring `.tbi` when both are present). Only used by
@@ -496,8 +503,9 @@ FeatureMatrix.Fragment2 <- function(
 #' @rdname FeatureMatrix
 #' @export
 #' @method FeatureMatrix default
-#' @importFrom SeuratObject RowMergeSparseMatrices
 #' @importFrom GenomeInfoDb renameSeqlevels
+#' @importFrom Rsamtools TabixFile seqnamesTabix
+#' @importFrom Seqinfo seqnames
 #' @importFrom fastmatch fmatch
 #' @concept quantification
 #' @examples
@@ -552,6 +560,9 @@ FeatureMatrix.default <- function(
   } else {
     cells.use <- NULL
   }
+  if (!is.null(x = cells.use) && length(x = cells.use) == 0) {
+    stop("None of the requested cells were found in the fragment file")
+  }
 
   # rename features to match the fragment file's seqlevels (pre)
   if (!is.null(x = seqlevels)) {
@@ -568,6 +579,32 @@ FeatureMatrix.default <- function(
     fragtk <- TRUE
   }
   grouped <- (is.logical(x = group) && group) || is.character(x = group)
+
+  # drop features on seqnames that are absent from the fragment file, unless
+  # keep_all_features = TRUE. This is done here rather than in each backend
+  # so that the R and fragtk backends return the same rows
+  if (!keep_all_features) {
+    if (is.null(x = file.index)) {
+      # fragtk does not need an index, so only look one up if it exists
+      file.index <- tryCatch(
+        expr = GetIndexFile(fragment = object, verbose = FALSE),
+        error = function(e) {
+          if (fragtk) NULL else stop(e)
+        }
+      )
+    }
+    if (!is.null(x = file.index)) {
+      file.seqnames <- seqnamesTabix(
+        file = TabixFile(file = object, index = file.index)
+      )
+      in.file <- as.character(x = seqnames(x = feat.use)) %in% file.seqnames
+      CheckAbsentFeatures(present = in.file)
+      if (!all(in.file)) {
+        feat.use <- feat.use[in.file]
+        features <- features[in.file]
+      }
+    }
+  }
 
   if (fragtk && is.null(x = cells.use)) {
     # `fragtk matrix` requires a --cells file, so the set of cells has to be
@@ -620,6 +657,30 @@ FeatureMatrix.default <- function(
     )
   }
 
+  # an all-zero result can also mean that none of the requested barcodes
+  # occur in the file, for example when object-level cell names are passed
+  # instead of the file's barcodes. Only scan the file in that case, so that
+  # normal runs are not slowed down and genuinely empty cells are allowed
+  if (!is.null(x = cells.use) && is.null(x = frag.cells) &&
+    inherits(x = mat, what = "Matrix") && sum(mat) == 0 &&
+    !isRemote(x = object)) {
+    found <- validateCells(
+      fragments = normalizePath(path = object, mustWork = TRUE),
+      cells = unique(x = as.character(x = cells.use)),
+      find_n = 1L,
+      max_lines = 0L,
+      verbose = FALSE
+    )
+    if (!found) {
+      stop(
+        "None of the requested cells were found in the fragment file ",
+        object, ". `cells` must be cell barcodes as they appear in the ",
+        "fragment file",
+        call. = FALSE
+      )
+    }
+  }
+
   # remap column names back to object-level cell names
   if (!is.null(x = cells.use) && !is.null(x = names(x = cells.use))) {
     to.obj <- names(x = cells.use)
@@ -646,6 +707,61 @@ FeatureMatrix.default <- function(
   }
 
   return(mat)
+}
+
+# Warn about features on seqnames that are absent from the fragment data
+#
+# Errors if no feature is on a seqname that is present.
+#
+# @param present Logical vector, TRUE for each feature whose seqname is present
+# in the fragment file(s)
+# @return Invisibly returns `present`
+CheckAbsentFeatures <- function(present) {
+  n_removed <- sum(!present)
+  if (length(x = present) > 0 && n_removed == length(x = present)) {
+    stop("No matching chromosomes found in fragment file.")
+  }
+  if (n_removed == 1) {
+    warning(
+      "1 feature is on a seqname not present in the fragment file and ",
+      "will be removed. Set keep_all_features = TRUE to keep it as a ",
+      "row of zeros.",
+      call. = FALSE
+    )
+  } else if (n_removed > 1) {
+    warning(
+      n_removed, " features are on seqnames not present in the fragment ",
+      "file and will be removed. Set keep_all_features = TRUE to keep ",
+      "them as rows of zeros.",
+      call. = FALSE
+    )
+  }
+  invisible(x = present)
+}
+
+# Remove features on seqnames that are absent from every fragment file
+#
+# @param features A GRanges object with object-level sequence names
+# @param frags A list of Fragment2 objects
+# @return The features whose seqname is present in at least one file
+#' @importFrom Rsamtools TabixFile
+#' @importFrom Seqinfo seqnames
+DropAbsentSeqnames <- function(features, frags) {
+  feat.seqnames <- as.character(x = seqnames(x = features))
+  present <- rep(x = FALSE, times = length(x = features))
+  for (i in seq_along(along.with = frags)) {
+    path <- GetFragmentData(object = frags[[i]], slot = "file.path")
+    index <- GetFragmentData(object = frags[[i]], slot = "file.index") %||%
+      GetIndexFile(fragment = path, verbose = FALSE)
+    in.file <- SeqnamesInFile(
+      region = features,
+      seqmap = GetFragmentData(object = frags[[i]], slot = "seqlevels"),
+      tabix.file = TabixFile(file = path, index = index)
+    )
+    present <- present | (feat.seqnames %in% in.file)
+  }
+  CheckAbsentFeatures(present = present)
+  return(features[present])
 }
 
 # Iterate FeatureMatrix over a list of Fragment2 objects and merge
@@ -691,6 +807,18 @@ FeatureMatrixList <- function(
       "for this assay"
     )
   }
+  # with several fragment files, a feature is dropped only if its seqname is
+  # absent from every file. The features are filtered once here, and each
+  # file is then quantified keeping all of them, so that a file that lacks
+  # some (or all) of the seqnames contributes zeros rather than dropping rows
+  # or raising an error
+  keep.per.file <- keep_all_features
+  if (length(x = obj.use) > 1 && !keep_all_features) {
+    features <- DropAbsentSeqnames(
+      features = features, frags = frags[obj.use]
+    )
+    keep.per.file <- TRUE
+  }
   # quantify each fragment in-memory; we BPCells-persist only at the end so
   # the Reduce(`+`) merge below operates on sparse matrices.
   mat.list <- lapply(
@@ -699,7 +827,7 @@ FeatureMatrixList <- function(
     features = features,
     cells = cells,
     group = group,
-    keep_all_features = keep_all_features,
+    keep_all_features = keep.per.file,
     bpcells = FALSE,
     bpcells.dir = NULL,
     ...
@@ -718,6 +846,7 @@ FeatureMatrixList <- function(
       x = unlist(x = lapply(X = mat.list, FUN = rownames))
     )
   } else {
+    # features on seqnames absent from every file were already removed above
     feat.names <- as.character(x = features)
   }
   mat.list <- lapply(
@@ -866,8 +995,11 @@ RunFragtk <- function(
 
   # write cells and regions files
   # convert GRanges 1-based closed to 0-based half-open BED format
+  # ranges on a sequence with no known length can start before position 1;
+  # clip these to the start of the sequence, as fragtk cannot parse a negative
+  # BED start
   feat <- as.data.frame(x = features)[, 1:3]
-  feat[, 2] <- feat[, 2] - 1L
+  feat[, 2] <- pmax(feat[, 2] - 1L, 0L)
   if (is.logical(x = group)) {
     if (group) {
       # passed group=TRUE, assume group by the first metadata column
@@ -1100,7 +1232,21 @@ SingleFeatureMatrix <- function(
     pruning.mode = "coarse"
   )
   if (length(x = feat.use) == 0) {
-    stop("No matching chromosomes found in fragment file.")
+    if (!keep_all_features) {
+      stop("No matching chromosomes found in fragment file.")
+    }
+    # none of the features can have fragments in this file: every row is zero
+    # (as for the fragtk backend). Columns are the requested cells, or none
+    # when all cells in the file were requested
+    featmat <- sparseMatrix(
+      i = integer(length = 0L),
+      j = integer(length = 0L),
+      x = numeric(length = 0L),
+      dims = c(length(x = features), length(x = cells))
+    )
+    rownames(x = featmat) <- features_to_get
+    colnames(x = featmat) <- unname(obj = cells)
+    return(GroupMatrix(mat = featmat, features = features, group = group))
   }
   n_removed <- n_feat_start - length(x = feat.use)
   if (n_removed > 0 && !keep_all_features) {
@@ -1164,13 +1310,16 @@ SingleFeatureMatrix <- function(
       x = featmat, cells = NULL, features = features_to_get
     )
     feat.str <- features_to_get
+    # the matrix rows now match the full set of features
+    feat.group <- features
   } else {
     feat.str <- as.character(x = feat.use)
+    feat.group <- feat.use
   }
   featmat <- featmat[feat.str, , drop = FALSE]
   # apply grouping if requested
   if (!is.logical(x = group) || group) {
-    featmat <- GroupMatrix(mat = featmat, features = feat.use, group = group)
+    featmat <- GroupMatrix(mat = featmat, features = feat.group, group = group)
   }
   return(featmat)
 }

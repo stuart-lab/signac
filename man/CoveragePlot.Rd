@@ -13,7 +13,7 @@ CoveragePlot(
   assay.scale = "common",
   show.bulk = FALSE,
   expression.assay = "RNA",
-  expression.slot = "data",
+  expression.layer = "data",
   annotation = TRUE,
   peaks = TRUE,
   peaks.group.by = NULL,
@@ -53,6 +53,7 @@ CoveragePlot(
   avi.api.key = NULL,
   avi.max.workers = 4,
   avi.verbose = FALSE,
+  expression.slot = deprecated(),
   ...
 )
 }
@@ -80,9 +81,9 @@ on a single track with transparancy applied.}
 
 \item{assay.scale}{Scaling to apply to data from different assays. Can be:
 \itemize{
-\item{common: plot all assays on a common scale (default)}
-\item{separate: plot each assay on a separate scale ranging from zero to the
-maximum value for that assay within the plotted region}
+\item common: plot all assays on a common scale (default)
+\item separate: plot each assay on a separate scale ranging from zero to the
+maximum value for that assay within the plotted region
 }}
 
 \item{show.bulk}{Include coverage track for all cells combined (pseudo-bulk).
@@ -93,8 +94,8 @@ the plot (rather than all cells in the object).}
 alongside accessibility tracks. Only needed if supplying \code{features}
 argument.}
 
-\item{expression.slot}{Name of slot to pull expression data from. Only needed
-if supplying the \code{features} argument.}
+\item{expression.layer}{Name of layer to pull expression data from. Only
+needed if supplying the \code{features} argument.}
 
 \item{annotation}{Display gene annotations. Set to TRUE or FALSE to control
 whether genes models are displayed, or choose "transcript" to display all
@@ -197,7 +198,7 @@ and a longer period of time needed to draw the plot.}
 \item{gwas}{GWAS summary statistics to display on the plot. Can be the path
 to a GWAS-SSF file on-disk or a dataframe in the GWAS-SSF format.}
 
-\item{gwas.ld.file}{Path to LD data file for coloring GWAS points by r².
+\item{gwas.ld.file}{Path to LD data file for coloring GWAS points by \eqn{r^2}.
 Optional.}
 
 \item{gwas.ld.lead.snp}{Lead SNP for LD calculations.
@@ -237,6 +238,8 @@ NULL, the \code{ALPHA_GENOME_API_KEY} environment variable is used.}
 
 \item{avi.verbose}{Show Atlas query progress and fallback messages.}
 
+\item{expression.slot}{Deprecated; use \code{expression.layer}.}
+
 \item{...}{Additional arguments passed to \code{\link[patchwork:wrap_plots]{patchwork::wrap_plots()}}}
 }
 \value{
@@ -253,15 +256,15 @@ number of cells and potential differences in sequencing depth between groups.
 Additional information can be layered on the coverage plot by setting several
 different options in the CoveragePlot function. This includes showing:
 \itemize{
-\item{gene annotations}
-\item{peak positions}
-\item{additional genomic ranges}
-\item{additional data stored in a bigWig file, which may be hosted remotely}
-\item{gene or protein expression data alongside coverage tracks}
-\item{peak-gene links}
-\item{the position of individual sequenced fragments as a heatmap}
-\item{data for multiple chromatin assays simultaneously}
-\item{a pseudobulk for all cells combined}
+\item gene annotations
+\item peak positions
+\item additional genomic ranges
+\item additional data stored in a bigWig file, which may be hosted remotely
+\item gene or protein expression data alongside coverage tracks
+\item peak-gene links
+\item the position of individual sequenced fragments as a heatmap
+\item data for multiple chromatin assays simultaneously
+\item a pseudobulk for all cells combined
 }
 }
 \examples{

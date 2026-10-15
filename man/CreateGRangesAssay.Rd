@@ -44,11 +44,11 @@ created using the \code{\link[=CreateFragmentObject]{CreateFragmentObject()}} an
 \item{annotation}{A set of \code{\link[GenomicRanges:GRanges]{GenomicRanges::GRanges()}} containing
 annotations for the genome used. It must have the following columns:
 \itemize{
-\item{tx_id or transcript_id: Transcript ID}
-\item{gene_name: Gene name}
-\item{gene_id: Gene ID}
-\item{gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")}
-\item{type: Annotation type (e.g. "exon", "gap")}
+\item tx_id or transcript_id: Transcript ID
+\item gene_name: Gene name
+\item gene_id: Gene ID
+\item gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")
+\item type: Annotation type (e.g. "exon", "gap")
 }}
 
 \item{motifs}{A Motif object}

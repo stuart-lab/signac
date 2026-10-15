@@ -24,7 +24,7 @@ NULL
 #'
 #' @importFrom fastmatch fmatch
 #' @importFrom Matrix sparseMatrix
-#' @importFrom SeuratObject DefaultAssay LayerData AddMetaData
+#' @importFrom SeuratObject DefaultAssay LayerData AddMetaData DefaultLayer
 #'
 #' @export
 #' @concept utilities
@@ -38,10 +38,10 @@ AddChromatinModule <- function(
   ...
 ) {
   assay <- assay %||% DefaultAssay(object = object)
-  layer <- layer %||% DefaultLayer(object = object)
   if (!inherits(x = object[[assay]], what = "GRangesAssay")) {
     stop("The requested assay is not a GRangesAssay")
   }
+  layer <- layer %||% DefaultLayer(object = object[[assay]])
 
   # first find index of each feature
   feat.idx <- sapply(X = features, FUN = fmatch, rownames(x = object[[assay]]))
@@ -70,7 +70,9 @@ AddChromatinModule <- function(
   )
 
   # add module scores to metadata
-  chromvar.data <- LayerData(object = cv, layer = "data")
+  # the chromVAR assay stores a sparse matrix, which cannot be coerced
+  # directly to a data.frame
+  chromvar.data <- as.matrix(x = LayerData(object = cv, layer = "data"))
   object <- AddMetaData(
     object = object,
     metadata = as.data.frame(x = t(x = chromvar.data))
@@ -510,7 +512,13 @@ GetTSSPositions <- function(ranges, biotypes = "protein_coding") {
 #' rather than the 5' or 3' end for upstream and downstream
 #' respectively.
 #'
+#' @details Extended ranges are trimmed to the sequence bounds when the
+#' sequence lengths are known. Ranges on non-circular sequences are always
+#' clipped so that they do not start before position 1, even when the sequence
+#' lengths are unknown.
+#'
 #' @importFrom GenomicRanges trim
+#' @importFrom Seqinfo isCircular seqnames
 #' @importFrom BiocGenerics start strand end width
 #' @importMethodsFrom GenomicRanges strand start end width
 #' @importFrom IRanges ranges IRanges "ranges<-"
@@ -545,6 +553,11 @@ Extend <- function(
       test = on_plus, yes = downstream, no = upstream
     )
   }
+  # trim() only acts on sequences with a known length, so also make sure
+  # that a range never extends past the start of a linear sequence
+  circular <- isCircular(x = x)[as.character(x = seqnames(x = x))] %in% TRUE
+  new_start <- as.vector(x = new_start)
+  new_start[!circular] <- pmax(new_start[!circular], 1)
   ranges(x = x) <- IRanges(start = new_start, end = new_end)
   x <- trim(x = x)
   return(x)
@@ -673,6 +686,7 @@ LookupGeneCoords <- function(object, gene, assay = NULL) {
 #'   features.match = "GC.percent",
 #'   n = 10
 #' )
+#' @importFrom stats var
 MatchRegionStats <- function(
   meta.feature,
   query.feature,
@@ -858,8 +872,9 @@ AddMissing <- function(x, cells = NULL, features = NULL) {
     missing.cells <- setdiff(x = cells, y = colnames(x = x))
     if (!(length(x = missing.cells) == 0)) {
       null.mat <- sparseMatrix(
-        i = c(),
-        j = c(),
+        i = integer(length = 0L),
+        j = integer(length = 0L),
+        x = numeric(length = 0L),
         dims = c(nrow(x = x), length(x = missing.cells))
       )
       rownames(x = null.mat) <- rownames(x = x)
@@ -872,8 +887,9 @@ AddMissing <- function(x, cells = NULL, features = NULL) {
     missing.features <- setdiff(x = features, y = rownames(x = x))
     if (!(length(x = missing.features) == 0)) {
       null.mat <- sparseMatrix(
-        i = c(),
-        j = c(),
+        i = integer(length = 0L),
+        j = integer(length = 0L),
+        x = numeric(length = 0L),
         dims = c(length(x = missing.features), ncol(x = x))
       )
       rownames(x = null.mat) <- missing.features
@@ -897,8 +913,9 @@ PadMissingCells <- function(mat, cells) {
   missing.cells <- setdiff(x = cells, y = rownames(x = mat))
   if (length(x = missing.cells) > 0) {
     null.mat <- sparseMatrix(
-      i = c(),
-      j = c(),
+      i = integer(length = 0L),
+      j = integer(length = 0L),
+      x = numeric(length = 0L),
       dims = c(length(x = missing.cells), ncol(x = mat))
     )
     rownames(x = null.mat) <- missing.cells
@@ -1287,6 +1304,50 @@ FindRegion <- function(
 }
 
 # GetReadsInRegion
+# Map sequence names between the object and a fragment file
+#
+# A Fragment2 object can store a `seqlevels` mapping when its file names
+# chromosomes differently from the object (for example "1" vs "chr1"). Names
+# without an entry in the mapping are assumed to be the same in both.
+#
+# @param x Character vector of sequence names
+# @param seqmap Named vector from the Fragment2 `seqlevels` slot: each element
+# is the name in the fragment file, and its name is the name in the object.
+# NULL means the names are identical.
+# @param to Convert to "file" names or back to "object" names
+# @return A character vector the same length as `x`
+MapSeqnames <- function(x, seqmap, to = c("file", "object")) {
+  x <- as.character(x = x)
+  if (is.null(x = seqmap)) {
+    return(x)
+  }
+  to <- match.arg(arg = to)
+  if (to == "file") {
+    lookup <- seqmap
+  } else {
+    lookup <- names(x = seqmap)
+    names(x = lookup) <- seqmap
+  }
+  mapped <- x %in% names(x = lookup)
+  x[mapped] <- lookup[x[mapped]]
+  return(x)
+}
+
+# Object-level sequence names of a region that are present in a fragment file
+#
+# @param region A GRanges object with object-level sequence names
+# @param seqmap Fragment2 `seqlevels` mapping, see MapSeqnames()
+# @param tabix.file An open TabixFile
+# @return Character vector of object-level sequence names
+#' @importFrom Rsamtools seqnamesTabix
+#' @importFrom Seqinfo seqnames
+SeqnamesInFile <- function(region, seqmap, tabix.file) {
+  used <- unique(x = as.character(x = seqnames(x = region)))
+  in.file <- MapSeqnames(x = used, seqmap = seqmap, to = "file") %in%
+    seqnamesTabix(file = tabix.file)
+  return(used[in.file])
+}
+
 #
 # Extract reads for each cell within a given genomic region or set of regions
 #
@@ -1306,7 +1367,9 @@ FindRegion <- function(
 # @param verbose Display messages
 #
 #' @importFrom Rsamtools TabixFile scanTabix
-#' @importFrom SeuratObject Idents
+#' @importFrom Seqinfo seqlevels seqlevels<-
+#' @importFrom GenomeInfoDb keepSeqlevels
+#' @importFrom IRanges IRanges ranges<-
 #' @importFrom fastmatch fmatch
 #
 # @return Returns a data frame
@@ -1322,11 +1385,6 @@ GetReadsInRegion <- function(
   file.to.object.cell <- names(x = cellmap)
   names(x = file.to.object.cell) <- cellmap
 
-  if (!is.null(x = seqmap)) {
-    file.to.object.seqname <- names(x = seqmap)
-    names(x = file.to.object.seqname) <- seqmap
-  }
-
   if (verbose) {
     message("Extracting reads in requested region")
   }
@@ -1334,9 +1392,8 @@ GetReadsInRegion <- function(
     region <- GRanges(region)
   }
   # remove regions that aren't in the fragment file
-  common.seqlevels <- intersect(
-    x = seqlevels(x = region),
-    y = seqnamesTabix(file = tabix.file)
+  common.seqlevels <- SeqnamesInFile(
+    region = region, seqmap = seqmap, tabix.file = tabix.file
   )
   if (length(common.seqlevels) != 0) {
     region <- keepSeqlevels(
@@ -1344,7 +1401,21 @@ GetReadsInRegion <- function(
       value = common.seqlevels,
       pruning.mode = "coarse"
     )
-    reads <- scanTabix(file = tabix.file, param = region)
+    # query the file using its own sequence names
+    seqlevels(x = region) <- MapSeqnames(
+      x = seqlevels(x = region), seqmap = seqmap, to = "file"
+    )
+    # insertions are at base raw + 1 for both fragment ends, so a fragment
+    # whose end insertion is on the first base of the region ends one base
+    # before the region and is not returned by tabix. Widen the query by one
+    # base on the left. The number and order of query regions is unchanged,
+    # so the ident column still indexes the input regions
+    query <- region
+    ranges(x = query) <- IRanges(
+      start = pmax(start(x = query) - 1, 1),
+      end = end(x = query)
+    )
+    reads <- scanTabix(file = tabix.file, param = query)
     reads <- TabixOutputToDataFrame(reads = reads)
     reads <- reads[
       fmatch(x = reads$cell, table = cellmap, nomatch = 0L) > 0,
@@ -1353,9 +1424,7 @@ GetReadsInRegion <- function(
     reads$cell <- file.to.object.cell[reads$cell]
 
     # convert seqnames to match names in object
-    if (!is.null(x = seqmap)) {
-      reads$chr <- file.to.object.seqname[reads$chr]
-    }
+    reads$chr <- MapSeqnames(x = reads$chr, seqmap = seqmap, to = "object")
     if (!is.null(x = cells)) {
       reads <- reads[reads$cell %in% cells, ]
     }
@@ -1615,8 +1684,9 @@ SingleFileCutMatrix <- function(
   # create an empty matrix of the correct dimension
   if (nrow(x = fragments) == 0) {
     cut.matrix <- sparseMatrix(
-      i = NULL,
-      j = NULL,
+      i = integer(length = 0L),
+      j = integer(length = 0L),
+      x = numeric(length = 0L),
       dims = c(length(x = cells), width(x = region)[[1]])
     )
   } else {
@@ -1660,7 +1730,7 @@ SingleFileCutMatrix <- function(
 # @param verbose Display messages
 # @return Returns a sparse matrix
 #' @importFrom SeuratObject DefaultAssay
-#' @importFrom Rsamtools TabixFile seqnamesTabix
+#' @importFrom Rsamtools TabixFile
 #' @importFrom GenomeInfoDb keepSeqlevels
 CutMatrix <- function(
   object,
@@ -1697,9 +1767,8 @@ CutMatrix <- function(
     # held in a loop-local variable: assigning back to region would carry the
     # pruning into every later fragment file, so a seqname missing from one
     # file would be dropped for all of them
-    seqnames.in.both <- intersect(
-      x = seqnames(x = region),
-      y = seqnamesTabix(file = tabix.file)
+    seqnames.in.both <- SeqnamesInFile(
+      region = region, seqmap = seqmap, tabix.file = tabix.file
     )
     region.use <- keepSeqlevels(
       x = region,
@@ -1737,7 +1806,7 @@ CutMatrix <- function(
 # @param assay Name of the assay to use
 # @param cells Vector of cells to include
 # @param verbose Display messages
-#' @importFrom Rsamtools TabixFile seqnamesTabix
+#' @importFrom Rsamtools TabixFile
 #' @importFrom SeuratObject DefaultAssay
 #' @importFrom GenomeInfoDb keepSeqlevels
 MultiRegionCutMatrix <- function(
@@ -1773,9 +1842,8 @@ MultiRegionCutMatrix <- function(
     # held in a loop-local variable: assigning back to regions would carry the
     # pruning into every later fragment file, so a seqname missing from one
     # file would be dropped for all of them
-    common.seqlevels <- intersect(
-      x = seqlevels(x = regions),
-      y = seqnamesTabix(file = tabix.file)
+    common.seqlevels <- SeqnamesInFile(
+      region = regions, seqmap = seqmap, tabix.file = tabix.file
     )
     regions.use <- keepSeqlevels(
       x = regions,
@@ -1919,7 +1987,8 @@ ApplyMatrixByGroup <- function(
       stop("If normalizing counts, supply group scale factors")
     }
   }
-  all.groups <- as.character(x = unique(x = groups))
+  # cells with a missing group label form their own group, placed last
+  all.groups <- as.character(x = unique(x = groups[!is.na(x = groups)]))
   if (any(is.na(x = groups))) {
     all.groups <- c(all.groups, NA)
   }
@@ -1934,13 +2003,14 @@ ApplyMatrixByGroup <- function(
 
   for (i in seq_along(along.with = all.groups)) {
     grp <- all.groups[[i]]
+    # use which() so that NA group labels do not produce NA cell names
     if (is.na(x = grp)) {
-      pos.cells <- names(x = groups)[is.na(x = groups)]
+      pos.cells <- names(x = groups)[which(x = is.na(x = groups))]
     } else {
-      pos.cells <- names(x = groups)[groups == all.groups[[i]]]
+      pos.cells <- names(x = groups)[which(x = groups == grp)]
     }
     if (length(x = pos.cells) > 1) {
-      totals <- fun(x = mat[pos.cells, ])
+      totals <- fun(x = mat[pos.cells, , drop = FALSE])
     } else {
       totals <- mat[pos.cells, ]
     }
@@ -1955,8 +2025,12 @@ ApplyMatrixByGroup <- function(
 
   if (normalize) {
     scale.factor <- scale.factor %||% median(x = group.scale.factors)
-    coverages$norm.value <- coverages$count /
-      group.scale.factors[coverages$group] * scale.factor
+    # match() rather than name indexing so that an NA group finds its
+    # scale factor
+    gsf <- group.scale.factors[
+      match(x = coverages$group, table = names(x = group.scale.factors))
+    ]
+    coverages$norm.value <- coverages$count / gsf * scale.factor
   } else {
     coverages$norm.value <- coverages$count
   }
@@ -2111,8 +2185,9 @@ PartialMatrix <- function(tabix, regions, cells = NULL, pic = TRUE) {
   if (all(nrep == 0) && !is.null(x = cells)) {
     featmat <- sparseMatrix(
       dims = c(length(x = regions), length(x = cells)),
-      i = NULL,
-      j = NULL
+      i = integer(length = 0L),
+      j = integer(length = 0L),
+      x = numeric(length = 0L)
     )
     rownames(x = featmat) <- all.features
     colnames(x = featmat) <- cells
@@ -2121,8 +2196,9 @@ PartialMatrix <- function(tabix, regions, cells = NULL, pic = TRUE) {
   } else if (all(nrep == 0)) {
     featmat <- sparseMatrix(
       dims = c(length(x = regions), 0),
-      i = NULL,
-      j = NULL
+      i = integer(length = 0L),
+      j = integer(length = 0L),
+      x = numeric(length = 0L)
     )
     rownames(x = featmat) <- all.features
     featmat <- as(object = featmat, Class = "CsparseMatrix")
@@ -2172,8 +2248,9 @@ PartialMatrix <- function(tabix, regions, cells = NULL, pic = TRUE) {
     ]
     if (length(x = missing.features) > 0) {
       null.mat <- sparseMatrix(
-        i = c(),
-        j = c(),
+        i = integer(length = 0L),
+        j = integer(length = 0L),
+        x = numeric(length = 0L),
         dims = c(length(x = missing.features), ncol(x = featmat))
       )
       rownames(x = null.mat) <- missing.features

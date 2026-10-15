@@ -39,9 +39,9 @@ do not apply smoothing.}
 \item{bigwig.scale}{Scaling to apply to data from different bigwig files.
 Can be:
 \itemize{
-\item{common: plot each bigwig on a common scale (default)}
-\item{separate: plot each bigwig on a separate scale ranging from zero to the
-maximum value for that bigwig file within the plotted region}
+\item common: plot each bigwig on a common scale (default)
+\item separate: plot each bigwig on a separate scale ranging from zero to the
+maximum value for that bigwig file within the plotted region
 }}
 
 \item{ymax}{Maximum value for Y axis. Can be one of:

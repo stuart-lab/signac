@@ -74,7 +74,11 @@ FitMeanVar(object, ...)
 
 \item{nfeatures}{Number of features to selected as top variable features.}
 
-\item{loess.span}{\code{span} parameter passed to the \code{\link[stats:loess]{stats::loess()}} function}
+\item{loess.span}{\code{span} parameter passed to the \code{\link[stats:loess]{stats::loess()}} function.
+If the span is too small for every local fit to contain enough features with
+distinct mean values (for example in small datasets where many features share
+the same mean), it is increased to the smallest workable value and a message
+is displayed.}
 
 \item{min.cutoff}{Minimum number of counts for a feature to be eligible for
 variable feature selection.}

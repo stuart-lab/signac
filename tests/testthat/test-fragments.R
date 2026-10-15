@@ -248,6 +248,47 @@ test_that("ValidateCells works", {
   expect_false(object = invalid_h)
 })
 
+test_that("ValidateCells does not pass trivially for one cell", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  frags <- CreateFragmentObject(
+    path = fpath, validate.fragments = FALSE, verbose = FALSE
+  )
+  real <- colnames(x = atac_small)[1]
+  # one absent barcode: find_n was 0 at tolerance 0.5, so any barcode passed
+  expect_false(
+    Signac:::ValidateCells(
+      object = frags, cells = "NOT_A_CELL", tolerance = 0.5, verbose = FALSE
+    )
+  )
+  expect_true(
+    Signac:::ValidateCells(
+      object = frags, cells = real, tolerance = 0.5, verbose = FALSE
+    )
+  )
+  # even with full tolerance at least one cell must be found
+  expect_false(
+    Signac:::ValidateCells(
+      object = frags, cells = "NOT_A_CELL", tolerance = 1, verbose = FALSE
+    )
+  )
+})
+
+test_that("ValidateCells counts duplicated barcodes once", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  frags <- CreateFragmentObject(
+    path = fpath, validate.fragments = FALSE, verbose = FALSE
+  )
+  real <- colnames(x = atac_small)[1]
+  # two unique barcodes, one present: passes at tolerance 0.5. Without
+  # deduplication 2 of the 4 entries had to be found, which is impossible
+  expect_true(
+    Signac:::ValidateCells(
+      object = frags, cells = c(real, real, real, "NOT_A_CELL"),
+      tolerance = 0.5, verbose = FALSE
+    )
+  )
+})
+
 test_that("ValidateHash works", {
   fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
   fpath_headered <- system.file(
@@ -722,11 +763,11 @@ test_that("fragment parsers detect lines longer than the read buffer", {
   fp_huge <- write_frags(c(normal, huge_line))
   fp_ok <- write_frags(normal)
 
-  # filterCells: small buffer cannot hold the long line -> error (return 1)
-  expect_equal(
+  # filterCells: small buffer cannot hold the long line -> error
+  expect_error(
     filterCells(fragments = fp_long, outfile = out, keep_cells = bc,
                 buffer_length = 64, verbose = FALSE),
-    1
+    "Line 2 .*longer than the read buffer"
   )
   # a buffer large enough -> no truncation, success (return 0)
   expect_equal(
@@ -735,25 +776,29 @@ test_that("fragment parsers detect lines longer than the read buffer", {
     0
   )
 
-  # splitFragments: small buffer cannot hold the long line -> error (return 1)
-  expect_equal(
+  # splitFragments: small buffer cannot hold the long line -> error
+  expect_error(
     splitFragments(fragments = fp_long, cells = bc, idents = "a",
                    unique_idents = "a", outdir = paste0(tempdir(), "/"),
                    suffix = "_buftest", buffer_length = 64, verbose = FALSE),
-    1
+    "Line 2 .*longer than the read buffer"
   )
 
-  # groupCommand uses a fixed 4096-byte buffer: a >4096 line -> empty result,
+  # groupCommand uses a fixed 4096-byte buffer: a >4096 line -> error,
   # whereas a well-formed file returns one row per barcode
-  expect_equal(nrow(groupCommand(fragments = fp_huge, verbose = FALSE)), 0)
+  expect_error(
+    groupCommand(fragments = fp_huge, verbose = FALSE),
+    "Line 2 .*longer than the read buffer"
+  )
   expect_equal(nrow(groupCommand(fragments = fp_ok, verbose = FALSE)), 1)
 
-  # validateCells: a >4096 first line halts before the barcode can be found,
+  # validateCells: a >4096 first line is an error rather than a silent FALSE,
   # whereas the same barcode in a well-formed file is found
   fp_huge_first <- write_frags(c(huge_line, normal))
-  expect_false(
+  expect_error(
     validateCells(fragments = fp_huge_first, cells = bc, find_n = 1,
-                  verbose = FALSE)
+                  verbose = FALSE),
+    "Line 1 .*longer than the read buffer"
   )
   expect_true(
     validateCells(fragments = fp_ok, cells = bc, find_n = 1, verbose = FALSE)
@@ -793,6 +838,9 @@ test_that("groupCommand rejects a fragment ending before it starts", {
   close(con = con)
   # previously the unsigned subtraction wrapped and the record was silently
   # miscategorised rather than reported
-  expect_equal(nrow(x = groupCommand(fragments = p, verbose = FALSE)), 0)
+  expect_error(
+    groupCommand(fragments = p, verbose = FALSE),
+    "Line 1 .*less than start"
+  )
   unlink(p)
 })

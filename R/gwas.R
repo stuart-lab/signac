@@ -73,7 +73,7 @@ LoadGWAS <- function(gwas.file) {
 #' @concept gwas
 #' @export
 LoadLDData <- function(ld.file) {
-  ld_data <- fread(input = ld.file, data.table = FALSE)
+  ld_data <- fread(file = ld.file, data.table = FALSE)
   colnames(x = ld_data) <- tolower(x = colnames(x = ld_data))
 
   # Validate required columns
@@ -106,16 +106,19 @@ LoadLDData <- function(ld.file) {
 #' credset_id
 #'
 #' @details
-#' Required columns: `chromosome`, `position`, `pip`, `credset_id`
+#' Required columns: `chromosome`, `position`, `pip`, `cs`. The `cs` column
+#' gives the credible set ID and is returned as `credset_id`, and `position` is
+#' returned as `base_pair_location`.
 #'
 #' Column matching is case-insensitive. Variants with cs = -1 are not in a
-#' credible set.
+#' credible set. Variants with a missing (`NA`) `pip` or `cs` value are
+#' removed.
 #'
 #' @importFrom data.table fread
 #' @concept gwas
 #' @export
 LoadCredibleSets <- function(credset.file, credset.threshold = 0.01) {
-  cs_data <- fread(input = credset.file, data.table = FALSE)
+  cs_data <- fread(file = credset.file, data.table = FALSE)
 
   # Check for header
   if (all(grepl("^V[0-9]+$", colnames(x = cs_data)))) {
@@ -142,10 +145,14 @@ LoadCredibleSets <- function(credset.file, credset.threshold = 0.01) {
     credset_id = cs_data[["cs"]]
   )
 
-  # Filter: PIP >= threshold AND in a credible set (cs != -1)
-  result <- result[result[["pip"]] >=
-                     credset.threshold &
-                     result[["credset_id"]] != -1, ]
+  # Filter: PIP >= threshold AND in a credible set (cs != -1). Missing PIP or
+  # cs values are dropped explicitly: logical indexing with NA would otherwise
+  # insert all-NA rows
+  keep <- !is.na(x = result[["pip"]]) &
+    !is.na(x = result[["credset_id"]]) &
+    result[["pip"]] >= credset.threshold &
+    result[["credset_id"]] != -1
+  result <- result[keep, , drop = FALSE]
 
   if (nrow(x = result) == 0) {
     warning(

@@ -81,8 +81,8 @@ ranges with \verb{granges<-}.
 }}
 \seealso{
 \itemize{
-\item{\link[Seqinfo:seqinfo]{seqinfo} in the \pkg{Seqinfo} package.}
-\item{\link[=GRangesAssay-class]{GRangesAssay}}
+\item \link[Seqinfo:seqinfo]{seqinfo} in the \pkg{Seqinfo} package.
+\item \link[=GRangesAssay-class]{GRangesAssay}
 }
 }
 \concept{seqinfo}

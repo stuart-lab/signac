@@ -1,4 +1,4 @@
-# Signac 1.9999.0
+# Signac 1.9999.13
 
 ***v2 beta release***
 
@@ -77,12 +77,31 @@ regions side-by-side with shared formatting and axis labels
 * Added `ReadJASPAR()` function to read motifs from a JASPAR-format file into a `PWMatrixList`
 * Added `ExportBigwig()` function to export per-group Tn5 insertion coverage tracks as bigwig files
 * Added `max.length` argument to `FragmentHistogram()`
+* Added `VariantTrack()` to mark variant positions within a genomic region
+* Added `Bias()` and `Bias<-` to get and set the Tn5 insertion bias stored in an assay
+* Added `RegionAggr()`, `RegionAggr<-`, `RegionAggNames()`, and
+`CreateRegionAggregationObject()` for working with `RegionAggregation` objects
+* Added `as.ChromatinAssay5()`, `as.GRangesAssay()`, and `as.Fragment2()` to
+convert v1 `ChromatinAssay` and `Fragment` objects, and standard `Assay5`
+objects, to the new classes
+* Added `header()` to return the comment lines at the start of a fragment file
+* Added `seqlevelsStyle()` and `renameSeqlevels()` methods for `Fragment2`
+objects to rename fragment file chromosomes without changing the file on disk
 
 Removed functions:
 
 * Removed `CoverageBrowser()`
 * Removed `NucleosomeSignal()` and `TSSEnrichment()`: replaced by `ATACqc()`
 * Removed blacklist region data objects (`blacklist_hg38`, etc.)
+* Removed `CreateChromatinAssay()` and `as.ChromatinAssay()`: replaced by
+`CreateChromatinAssay5()`, `CreateGRangesAssay()`, `as.ChromatinAssay5()`, and
+`as.GRangesAssay()`
+* Removed `TSSPlot()`, `GRangesToString()`, and `StringToGRanges()` (deprecated in 1.17.0)
+* Removed `ClosestFeature()`, `CountsInRegion()`, `FractionCountsInRegion()`,
+`GetIntersectingFeatures()`, `IntersectMatrix()`, and `UnifyPeaks()` (deprecated in 1.17.0)
+* Removed `MotifCounts()`
+* Removed the `seqinfo<-`, `seqlevels<-`, `seqnames<-`, `seqlengths<-`,
+`genome<-`, and `isCircular<-` replacement methods for chromatin assays
 
 Other changes:
 
@@ -106,6 +125,120 @@ of the longest transcript; `score_cutoff` parameter renamed to `cor.cutoff`;
 output includes the distance to the gene TSS, the fraction of the peak that
 overlaps the gene, and whether the gene is the closest gene to the peak.
 * Raised the R dependency to >=4.5. 
+* `RegionHeatmap()`, `RegionPlot()`, and `TilePlot()` now label each bin by
+its centre position.
+* `RegionMatrix()` now returns a sparse `dgCMatrix` for each group, drops cells
+with an `NA` group, and stores the assay name in its parameters.
+`RegionHeatmap()` and `RegionPlot()` reuse the stored flanks by default and no
+longer show an assay title or legend when plotting a single assay.
+* `InsertionBias()` now centres each hexamer on the insertion site (3 bases
+upstream and 2 downstream; previously 4 and 1). Rerun `InsertionBias()` on
+existing objects, and recompute footprints made with `compute.expected = TRUE`.
+* Changed the default `scoreType` in `EnrichedTerms()` from `"std"` to `"pos"`,
+and added a warning when `scoreType` and `direction` select no terms.
+* A precomputed `idf` passed to `RunTFIDF()` is now the raw IDF for every
+method; previously methods 2 and 3 expected an already log-transformed value.
+Integer `idf` vectors are now accepted.
+* `FeatureMatrix()` with several fragment files keeps features whose
+chromosome is present in any file; with `keep_all_features = TRUE`, a file
+with none of the requested chromosomes now gives zero counts instead of an error.
+* `ValidateCells()` counts duplicated barcodes once and no longer passes
+trivially for a single cell; `tolerance = 1` now requires at least one cell.
+* A factor CCAN column in `ConnectionsToLinks()` output now returns its labels
+rather than its integer codes.
+* `ClusterClonotypes()` now excludes cells with an `NA` group.
+* Fragment file readers now raise an error for truncated or corrupt gzip files,
+malformed or overlong lines, and invalid numeric fields, instead of returning
+partial or empty results. Blank lines are skipped. Output files from
+`SplitFragments()` and `FilterCells()` are no longer truncated when the input is invalid.
+* Deprecated the `expression.slot` and `peak.slot` parameters in `LinkPeaks()`
+in favor of `expression.layer` and `peak.layer`, the `slot` parameter in
+`ExpressionPlot()` in favor of `layer`, and the `expression.slot` parameter in
+`CoveragePlot()` in favor of `expression.layer`.
+* `Seqinfo` is a package dependency again in v2.
+* Raised the `GenomeInfoDb` dependency to >= 1.46.0 and the `ggplot2` dependency
+to >= 4.0.0.
+* Listed `fragtk`, `MACS3`, and `zlib` in `SystemRequirements`.
+* Removed unused suggested packages `shiny`, `miniUI`, and `wrswoR`.
+
+Bug fixes:
+
+* Fixed Tn5 insertion positions. Cut matrices (used by `CoveragePlot()`,
+`TilePlot()`, and `Footprint()`) placed every insertion 3 bp to the left, and
+`RegionMatrix()` placed insertions 2 bp to the left for + strand regions. Each
+insertion is now placed at base `start + 1` and `end + 1`, where `start` and
+`end` are the values in the fragment file. Tabix queries now also include
+insertions on the first base of a region.
+* Fixed the expected footprint profile in `Footprint()`, which was offset by
+2 bp from the observed profile and used reverse-complement hexamers for
+minus strand regions.
+* The `Fragment2` seqlevels mapping is now used by every fragment file reader
+(`CoveragePlot()`, `TilePlot()`, `RegionMatrix()`, `Footprint()`,
+`InsertionBias()`), not only by `FeatureMatrix()`.
+* `LoadLDData()` and `LoadCredibleSets()` no longer pass the file path to
+`data.table::fread(input = )`, which ran paths containing spaces as shell commands.
+* `LoadCredibleSets()` now drops variants with a missing `pip` or `cs` value.
+* Fixed `merge()` for chromatin assays: fragment and `RegionAggregation` cell
+names now stay in sync with the merged assay, `add.cell.ids` is applied in the
+fallback path, and `seqinfo` and feature names of stranded ranges are kept.
+`as.GRangesAssay()` also keeps `seqinfo`.
+* Fixed `subset()` on chromatin assays: `RegionAggregation` objects with the
+same name and numeric `cells` are kept, numeric and absent features are
+accepted, motif matrices missing assay features no longer cause an error, and
+the "Overwriting motif information" warning is no longer raised.
+* `subset()` on a `Motif` object no longer creates `NULL` entries and works on
+objects that store only PWMs.
+* `SetAssayData()` no longer duplicates cells.
+* `GetAssayData()` now returns any layer, including `layer = NULL`.
+* `CreateMotifObject()` accepts a PWM list without a data matrix.
+* `CreateChromatinAssay5()` now raises an error for a single `Fragment2`
+object with no cells in the assay, instead of silently dropping it.
+* `RenameCells()` on a `Fragment2` object keeps cells not covered by `new.names`.
+* `CoveragePlot()` now works when the Seurat object has cells that are not in
+the chromatin assay, and when `group.by` contains `NA`.
+* `CoveragePlot(show.bulk = TRUE)` now works with multiple assays.
+* `CoveragePlot()` and `MultiCoveragePlot()` accept `bigwig.type` as a list.
+* `MultiCoveragePlot()` now counts the tracks that were actually produced
+rather than the requested options, so `peaks = TRUE` on an assay without peak
+ranges no longer causes an error, and an empty link set is ignored.
+* `RegionHeatmap()` and `RegionPlot()` now work with zero-width flanks.
+* `CombineTracks()` returns `NULL` for an empty or all-`NULL` plot list.
+* `AnnotationPlot()` now draws exons that cross the edge of the plotted region,
+which were previously dropped, by clipping them to the region.
+* `PeakPlot()` no longer warns for regions on sequences with no peaks.
+* `AddChromatinModule()` now works with the default layer.
+* `Extend()` no longer returns a start position below 1 when `seqlengths` are unknown.
+* All-zero matrices from `FeatureMatrix()` and other functions are now numeric
+`dgCMatrix` objects rather than logical pattern matrices. `GeneActivity()` and
+`AggregateTiles()` now work when only a single gene or bin is returned.
+* Fixed several `FeatureMatrix()` issues with `keep_all_features`, `group`,
+multiple fragment files, the `fragtk` backend, and features that start before
+position 1.
+* `FeatureMatrix()` on a fragment file path now raises an error when none of
+the requested `cells` occur in the file, instead of returning all-zero columns.
+* `FRiP()` now uses every counts layer of a split assay, and raises an error
+when the `total.fragments` column is missing.
+* `BinarizeCounts()` keeps explicitly stored zeros as zero, and works on
+`BPCells` matrices and logical or pattern sparse matrices.
+* `FindTopFeatures(min.cutoff = NA)` no longer raises an error or removes the
+existing variable features.
+* `FitMeanVar()` now works on `atac_small` with the default `loess.span`, and
+the Seurat method passes on the `key` argument.
+* `CallPeaks(group.by = )` skips groups with fewer than 5 cells instead of
+stopping, and handles group names and output paths containing spaces, quotes,
+or `/`.
+* Fixed the stabilized variance of the last variant in `IdentifyVariants()`.
+* `LinkPeaks()` now tests genes with a single candidate peak.
+* `ClusterClonotypes()` and `FindClonotypes()` now work with singleton
+clonotypes, and `AlleleFreq()` works for a single cell.
+* `InsertionBias()` and `Footprint(compute.expected = TRUE)` now work with
+`FaFile` genomes.
+* `FindMotifs()` falls back to motif IDs when no motif names are stored, and
+the default background now uses the requested assay.
+* Fixed CCAN group assignment in `ConnectionsToLinks()` when the peak columns
+are factors.
+* `SplitFragments()` no longer crashes R when a cell identity is missing from
+the list of identities.
 
 # Signac 1.17.1
 
@@ -167,7 +300,7 @@ New features:
 Bug fixes:
 
 * Fix object subsetting when `RegionMatrix()` position enrichment information is present in the object.
-* Fix error in `RegionPlot()` x-axis ([@cmf1997](https://github.com/cmf1997); [#1899](https://github.com/stuart-lab/signac/pull/1899))
+* Fix error in `RegionPlot()` x-axis (@cmf1997; [#1899](https://github.com/stuart-lab/signac/pull/1899))
 
 Other changes:
 

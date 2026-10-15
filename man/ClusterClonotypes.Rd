@@ -11,7 +11,8 @@ ClusterClonotypes(object, assay = NULL, group.by = NULL)
 
 \item{assay}{Name of assay to use}
 
-\item{group.by}{Grouping variable for cells}
+\item{group.by}{Grouping variable for cells. If \code{NULL}, use the cell
+identities. Cells with a missing (\code{NA}) group are excluded.}
 }
 \value{
 Returns a list containing two objects of class

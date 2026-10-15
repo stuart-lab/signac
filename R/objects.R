@@ -80,11 +80,11 @@ CreateGRangesAssay <- function(
 #' @param annotation A set of [GenomicRanges::GRanges()] containing
 #' annotations for the genome used. It must have the following columns:
 #' \itemize{
-#'   \item{tx_id or transcript_id: Transcript ID}
-#'   \item{gene_name: Gene name}
-#'   \item{gene_id: Gene ID}
-#'   \item{gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")}
-#'   \item{type: Annotation type (e.g. "exon", "gap")}
+#'   \item tx_id or transcript_id: Transcript ID
+#'   \item gene_name: Gene name
+#'   \item gene_id: Gene ID
+#'   \item gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")
+#'   \item type: Annotation type (e.g. "exon", "gap")
 #' }
 #' @param bias A Tn5 integration bias matrix
 #' @param motifs A Motif object
@@ -210,6 +210,10 @@ CreateChromatinAssay5 <- function(
     )
     # subset to cells in the assay
     frags <- subset(x = frags, cells = colnames(x = seurat.assay))
+    if (is.null(x = frags)) {
+      # consistent with AddFragments
+      stop("None of the cells in the fragment object are present in the assay")
+    }
   } else {
     # path to fragment file supplied, create fragment object
     frags <- list()
@@ -378,7 +382,9 @@ as.GRangesAssay.Assay5 <- function(
   return(x)
 }
 
-#' @param ranges A GRanges object
+#' @param ranges A GRanges object. If `NULL` and `x` is already a
+#' `GRangesAssay`, the existing ranges (including their sequence information)
+#' are kept; otherwise ranges are built from the feature names.
 #'
 #' @rdname as.GRangesAssay
 #' @export
@@ -395,6 +401,13 @@ as.GRangesAssay.ChromatinAssay5 <- function(
       stop("Length of supplied genomic ranges does not match number
            of rows in matrix")
     }
+  } else if (
+    inherits(x = x, what = "GRangesAssay") &&
+      length(x = methods::slot(object = x, name = "ranges")) == nrow(x = x)
+  ) {
+    # already a GRangesAssay: keep the existing ranges, including seqinfo
+    # and metadata columns
+    ranges <- methods::slot(object = x, name = "ranges")
   } else {
     ranges <- GRanges(rownames(x = x))
   }
@@ -403,8 +416,18 @@ as.GRangesAssay.ChromatinAssay5 <- function(
   }
 
   # re-assign row names of matrix so that it's a valid granges transformation
-  new.rownames <- as.character(x = ranges)
-  rownames(x = x) <- new.rownames
+  # if the existing row names already match the ranges (ignoring strand), they
+  # are kept so that feature names do not change when stranded ranges are
+  # reused (for example when merging or converting an existing GRangesAssay)
+  if (
+    !identical(
+      x = as.character(x = ranges, ignore.strand = TRUE),
+      y = rownames(x = x)
+    )
+  ) {
+    new.rownames <- as.character(x = ranges)
+    rownames(x = x) <- new.rownames
+  }
 
   new.assay <- as(object = x, Class = "GRangesAssay")
   new.assay <- SetAssayData(
@@ -417,11 +440,11 @@ as.GRangesAssay.ChromatinAssay5 <- function(
 
 #' @param annotation Genomic annotation. It must have the following columns:
 #' \itemize{
-#'   \item{tx_id or transcript_id: Transcript ID}
-#'   \item{gene_name: Gene name}
-#'   \item{gene_id: Gene ID}
-#'   \item{gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")}
-#'   \item{type: Annotation type (e.g. "exon", "gap")}
+#'   \item tx_id or transcript_id: Transcript ID
+#'   \item gene_name: Gene name
+#'   \item gene_id: Gene ID
+#'   \item gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")
+#'   \item type: Annotation type (e.g. "exon", "gap")
 #' }
 #' @param fragments A list of [Fragment2-class] objects
 #' @param bias Tn5 integration bias matrix
@@ -628,7 +651,7 @@ CreateRegionAggregationObject <- function(
 #' @param verbose Display messages
 #' @param ... Additional arguments passed to `ValidateCells`
 #'
-#' @importFrom tools md5sum file_ext
+#' @importFrom tools md5sum
 #' @export
 #' @concept fragments
 #'
@@ -806,7 +829,7 @@ CreateMotifObject <- function(
       stop("Number of motif names supplied does not match the number of motifs")
     }
   }
-  if (is.null(x = rownames(x = data))) {
+  if (nrow(x = data) > 0 && is.null(x = rownames(x = data))) {
     stop("Row names of data matrix cannot be NULL")
   }
   if (
@@ -962,37 +985,6 @@ UpdateChromatinObject <- function(
 }
 
 #' @importFrom SeuratObject GetAssayData
-#' @method GetAssayData GRangesAssay
-#' @importFrom lifecycle deprecated is_present
-#' @export
-#' @concept assay
-GetAssayData.GRangesAssay <- function(
-  object,
-  layer = "data",
-  assay = NULL,
-  slot = deprecated(),
-  ...
-) {
-  if (is_present(arg = slot)) {
-    layer <- slot
-  }
-  if (
-    layer %in% c("counts", "data", "scale.data", "meta.data", "misc", "key")
-  ) {
-    return(NextMethod())
-  }
-  if (!(layer %in% slotNames(x = object))) {
-    stop(
-      "layer must be one of ",
-      paste(slotNames(x = object), collapse = ", "),
-      call. = FALSE
-    )
-  }
-  return(methods::slot(object = object, name = layer))
-}
-
-
-#' @importFrom SeuratObject GetAssayData
 #' @method GetAssayData ChromatinAssay5
 #' @importFrom lifecycle deprecated is_present
 #' @export
@@ -1007,19 +999,23 @@ GetAssayData.ChromatinAssay5 <- function(
   if (is_present(arg = slot)) {
     layer <- slot
   }
+  # Signac-specific slots are returned directly. Any other layer (including
+  # NULL, user-defined layers, or layers created by merge such as counts.1)
+  # is handled by the SeuratObject method. This method also covers
+  # GRangesAssay objects through S3 inheritance
+  signac.layers <- c(
+    "fragments", "annotation", "bias", "region.aggregation", "links",
+    "motifs", "ranges"
+  )
   if (
-    layer %in% c("counts", "data", "scale.data", "meta.data", "misc", "key")
+    length(x = layer) == 1 &&
+      is.character(x = layer) &&
+      layer %in% signac.layers &&
+      layer %in% slotNames(x = object)
   ) {
-    return(NextMethod())
+    return(methods::slot(object = object, name = layer))
   }
-  if (!(layer %in% slotNames(x = object))) {
-    stop(
-      "layer must be one of ",
-      paste(slotNames(x = object), collapse = ", "),
-      call. = FALSE
-    )
-  }
-  return(methods::slot(object = object, name = layer))
+  return(NextMethod())
 }
 
 #' Get Fragment object data
@@ -1148,14 +1144,16 @@ RenameCells.Fragment2 <- function(object, new.names, ...) {
   }
   # new.names can cover more cells than are present in this fragment object
   # (for example when renaming cells in an assay containing multiple fragment
-  # files). Only rename the cells that are actually stored here, otherwise the
-  # cells not covered are introduced as NA entries.
+  # files), or fewer. Only rename the cells that are stored here and present
+  # in new.names; cells not covered by new.names keep their current name
   common <- intersect(x = names(x = cells), y = names(x = new.names))
   if (length(x = common) == 0) {
     stop("None of the cells in the Fragment object are present in new.names")
   }
-  cells <- cells[common]
-  names(x = cells) <- unname(obj = new.names[common])
+  cellnames <- names(x = cells)
+  idx <- match(x = common, table = cellnames)
+  cellnames[idx] <- unname(obj = new.names[common])
+  names(x = cells) <- cellnames
   cell.problem <- CheckFragmentCells(cells = cells)
   if (!is.null(x = cell.problem)) {
     stop(cell.problem)
@@ -1407,31 +1405,38 @@ SetAssayData.ChromatinAssay5 <- function(
           agg.list <- agg.list[-same.name.idx]
           agg.list <- append(agg.list, new.agg)
           merged <- TRUE
-        } else { # skip the new cells that already exists in the old object
-          for (j in same.name.idx) {
-            old.agg <- agg.list[[j]]
-            overlap.cells <- intersect(old.agg@cells, new.agg@cells)
-            new.cells <- setdiff(new.agg@cells, old.agg@cells)
-            if (length(overlap.cells) > 0) {
-              warning(sprintf(
-                paste0(
-                  "RegionAggregation '%s' already exists for %d cells and will",
-                  " not be recomputed. \n",
-                  "Set overwrite=TRUE to replace the existing ",
-                  "RegionAggregation, or supply a different name to store it ",
-                  "separately"
-                ),
-                new.agg@name,
-                length(overlap.cells)
-              ), call. = FALSE)
-            }
-            if (length(new.cells) > 0) {
-              compatible <- IsCompatibleRegionAggregation(old.agg, new.agg)
-
-              if (compatible) {
-                # only add the cells not already present; overlapping cells are
-                # not recomputed (see warning above), so subset to new.cells
-                # before binding to avoid duplicating overlapping cells/rows
+        } else {
+          # skip the new cells that already exist in any of the same-name
+          # objects. The excluded cells are accumulated across every
+          # same-name object so that no cell is stored twice
+          old.cells <- unlist(
+            x = lapply(X = agg.list[same.name.idx], FUN = function(x) x@cells),
+            use.names = FALSE
+          )
+          overlap.cells <- intersect(x = new.agg@cells, y = old.cells)
+          new.cells <- setdiff(x = new.agg@cells, y = old.cells)
+          if (length(overlap.cells) > 0) {
+            warning(sprintf(
+              paste0(
+                "RegionAggregation '%s' already exists for %d cells and will",
+                " not be recomputed. \n",
+                "Set overwrite=TRUE to replace the existing ",
+                "RegionAggregation, or supply a different name to store it ",
+                "separately"
+              ),
+              new.agg@name,
+              length(overlap.cells)
+            ), call. = FALSE)
+          }
+          if (length(new.cells) == 0) {
+            # nothing left to add
+            merged <- TRUE
+          } else {
+            for (j in same.name.idx) {
+              old.agg <- agg.list[[j]]
+              if (IsCompatibleRegionAggregation(old.agg, new.agg)) {
+                # only add the cells not already present; overlapping cells
+                # are not recomputed (see warning above)
                 new.sub <- subset(x = new.agg, cells = new.cells)
                 old.agg@matrix <- rbind(old.agg@matrix, new.sub@matrix)
                 old.agg@cells <- c(old.agg@cells, new.sub@cells)
@@ -1568,9 +1573,9 @@ SetMotifData.ChromatinAssay5 <- function(object, slot, new.data, ...) {
     motif.obj <- SetMotifData(
       object = motif.obj, slot = slot, new.data = new.data
     )
-    object <- SetAssayData(
-      object = object, layer = "motifs", new.data = motif.obj
-    )
+    # update the existing motif object in place; SetAssayData would warn that
+    # the motif information is being overwritten
+    methods::slot(object = object, name = "motifs") <- motif.obj
     return(object)
   }
 }
@@ -1600,8 +1605,12 @@ SetMotifData.Seurat <- function(object, assay = NULL, ...) {
 #' Returns a subset of a [Motif-class()] object.
 #'
 #' @param x A Motif object
-#' @param features Which features to retain
-#' @param motifs Which motifs to retain
+#' @param features Which features to retain (names, indices, or a logical
+#' vector). Features not present in the motif matrix are ignored. If `NULL`,
+#' all features are retained.
+#' @param motifs Which motifs to retain (motif IDs, indices, or a logical
+#' vector). Motifs not present in the object are ignored. If `NULL`, all motifs
+#' are retained.
 #' @param ... Arguments passed to other methods
 #'
 #' @method subset Motif
@@ -1616,23 +1625,66 @@ SetMotifData.Seurat <- function(object, assay = NULL, ...) {
 #' )
 #' subset(x = motif.obj, features = head(rownames(motif.obj), 10))
 subset.Motif <- function(x, features = NULL, motifs = NULL, ...) {
-  features <- features %||% rownames(x = x)
-  motifs <- motifs %||% colnames(x = x)
-  new.data <- GetMotifData(
-    object = x, slot = "data"
-  )[features, motifs, drop = FALSE]
-  new.pwm <- GetMotifData(object = x, slot = "pwm")[motifs]
-  new.names <- GetMotifData(object = x, slot = "motif.names")[motifs]
-  new.meta <- GetMotifData(
-    object = x, slot = "meta.data"
-  )[motifs, , drop = FALSE]
+  data <- GetMotifData(object = x, slot = "data")
+  new.pwm <- GetMotifData(object = x, slot = "pwm")
+  new.names <- GetMotifData(object = x, slot = "motif.names")
+  new.meta <- GetMotifData(object = x, slot = "meta.data")
   new.positions <- GetMotifData(object = x, slot = "positions")
-  if (!is.null(x = new.positions)) {
-    new.positions <- new.positions[motifs]
+  feature.ids <- as.character(x = rownames(x = data))
+  # motif IDs are taken from the data matrix, or from the PWM list or motif
+  # names when there is no data matrix (for example a PWM-only object)
+  motif.ids <- as.character(x = colnames(x = data))
+  if (length(x = motif.ids) == 0) {
+    motif.ids <- as.character(x = names(x = new.pwm))
+  }
+  if (length(x = motif.ids) == 0) {
+    motif.ids <- as.character(x = names(x = new.names))
+  }
+  # convert logical or numeric selections to names
+  if (is.logical(x = features) || is.numeric(x = features)) {
+    features <- feature.ids[features]
+  }
+  if (is.logical(x = motifs) || is.numeric(x = motifs)) {
+    motifs <- motif.ids[motifs]
+  }
+  # only subset features when a feature subset is requested, and only keep
+  # requested features that are present in the motif matrix
+  if (!is.null(x = features) && !is.null(x = data)) {
+    features <- intersect(x = as.character(x = features), y = feature.ids)
+    data <- data[features, , drop = FALSE]
+  }
+  if (!is.null(x = motifs)) {
+    motifs <- intersect(x = as.character(x = motifs), y = motif.ids)
+    if (!is.null(x = data) && ncol(x = data) > 0) {
+      data <- data[, motifs, drop = FALSE]
+    }
+    # only subset slots that are populated, so that empty slots are not
+    # filled with NULL or NA entries
+    if (length(x = new.pwm) > 0) {
+      new.pwm <- new.pwm[
+        intersect(x = motifs, y = as.character(x = names(x = new.pwm)))
+      ]
+    }
+    if (length(x = new.names) > 0) {
+      new.names <- new.names[
+        intersect(x = motifs, y = as.character(x = names(x = new.names)))
+      ]
+    }
+    if (nrow(x = new.meta) > 0) {
+      new.meta <- new.meta[
+        intersect(x = motifs, y = rownames(x = new.meta)), ,
+        drop = FALSE
+      ]
+    }
+    if (length(x = new.positions) > 0 && !is.null(x = names(new.positions))) {
+      new.positions <- new.positions[
+        intersect(x = motifs, y = names(x = new.positions))
+      ]
+    }
   }
   new.motif <- new(
     Class = "Motif",
-    data = new.data,
+    data = data,
     pwm = new.pwm,
     motif.names = new.names,
     meta.data = new.meta,
@@ -1657,25 +1709,52 @@ subset.GRangesAssay <- function(
   if (inherits(x = cells, what = "Rle")) {
     cells <- as.vector(x = cells)
   }
+  # normalise features to a character vector of features present in the
+  # assay, so the same features are used for the ranges, the matrices, and
+  # the motif matrix
+  features <- NormalizeSubsetFeatures(object = x, features = features)
 
-  # subset genomic ranges
-  ranges.keep <- granges(x = x)
-  if (!is.null(x = features)) {
-    if (is.logical(x = features)) {
-      idx.keep <- features
-    } else {
-      idx.keep <- rownames(x = x) %in% features
-    }
-    ranges.keep <- ranges.keep[idx.keep]
-  }
+  # genomic ranges, named by feature so they can be matched to the subset
+  ranges.all <- methods::slot(object = x, name = "ranges")
+  features.all <- rownames(x = x)
 
   # subset elements in the parent classes assay
   x <- NextMethod()
 
-  # subset granges
-  x <- SetAssayData(object = x, layer = "ranges", new.data = ranges.keep)
+  # subset granges to match the features retained, in the same order
+  ranges.keep <- ranges.all[match(x = rownames(x = x), table = features.all)]
+  methods::slot(object = x, name = "ranges") <- ranges.keep
 
   return(x)
+}
+
+# Convert a feature selection to a character vector of assay features
+#
+# @param object An assay
+# @param features NULL, or a logical, numeric or character vector
+#
+# @return NULL if features is NULL, otherwise a character vector of the
+# requested features that are present in the assay
+#
+NormalizeSubsetFeatures <- function(object, features) {
+  if (is.null(x = features)) {
+    return(NULL)
+  }
+  all.features <- rownames(x = object)
+  if (is.logical(x = features)) {
+    if (length(x = features) != length(x = all.features)) {
+      stop("Incorrect number of logical values provided to subset features")
+    }
+    features <- all.features[features]
+  } else if (is.numeric(x = features)) {
+    features <- all.features[features]
+  }
+  features <- as.character(x = features)
+  features <- unique(x = features[features %in% all.features])
+  if (length(x = features) == 0) {
+    stop("None of the features provided found in this assay", call. = FALSE)
+  }
+  return(features)
 }
 
 #' @export
@@ -1695,13 +1774,7 @@ subset.ChromatinAssay5 <- function(
     cells <- as.vector(x = cells)
   }
 
-  if (is.logical(x = features)) {
-    if (length(x = features) != nrow(x = x)) {
-      stop("Incorrect number of logical values provided to subset features")
-    } else {
-      features <- Features(x = x)[features]
-    }
-  }
+  features <- NormalizeSubsetFeatures(object = x, features = features)
 
   if (is.logical(x = cells)) {
     if (length(x = cells) != ncol(x = x)) {
@@ -1709,13 +1782,18 @@ subset.ChromatinAssay5 <- function(
     } else {
       cells <- Cells(x = x)[cells]
     }
+  } else if (is.numeric(x = cells)) {
+    # convert to cell names so that the RegionAggregation and Fragment
+    # objects below can be subset by name
+    cells <- Cells(x = x)[cells]
   }
-
 
   # subset elements in the standard assay
   x <- NextMethod()
 
   # subset cells in RegionAggregation objects
+  # the slot is set directly: going through RegionAggr<- would merge or
+  # replace objects that share a name, and warn on every subset
   if (!is.null(x = cells)) {
     ragg <- RegionAggr(object = x)
     if (length(x = ragg) > 0) {
@@ -1723,7 +1801,7 @@ subset.ChromatinAssay5 <- function(
       ragg <- lapply(X = ragg, FUN = subset, cells = cells)
       ragg <- Filter(f = Negate(f = is.null), x = ragg)
     }
-    RegionAggr(object = x, overwrite = TRUE) <- ragg
+    methods::slot(object = x, name = "region.aggregation") <- ragg
   }
 
   # subset cells in Fragments objects
@@ -1739,11 +1817,13 @@ subset.ChromatinAssay5 <- function(
   }
 
   # subset motifs
+  # the slot is set directly to avoid the overwrite warning from Motifs<-
   motifs <- Motifs(object = x)
-  if (!is.null(x = motifs)) {
-    motifs <- subset(x = motifs, features = features)
+  if (!is.null(x = motifs) && !is.null(x = features)) {
+    # keep the motif matrix rows in the same order as the assay features
+    motifs <- subset(x = motifs, features = rownames(x = x))
+    methods::slot(object = x, name = "motifs") <- motifs
   }
-  Motifs(object = x) <- motifs
 
   return(x)
 }
@@ -1819,11 +1899,12 @@ subset.Fragment2 <- function(
   return(x)
 }
 
+#' @rdname merge.ChromatinAssay5
 #' @export
 #' @concept assay
 #' @method merge GRangesAssay
 #' @importFrom GenomicRanges union findOverlaps
-#' @importFrom SeuratObject RowMergeSparseMatrices Key Key<-
+#' @importFrom SeuratObject Key Key<-
 #' @importFrom S4Vectors subjectHits queryHits mcols
 merge.GRangesAssay <- function(
   x = NULL,
@@ -1859,11 +1940,76 @@ merge.GRangesAssay <- function(
   } else {
     # list of GRangesAssay
 
-    # merge granges across all objects
-    granges.all <- GRanges(rownames(x = merged))
+    # merge granges across all objects, keeping the seqinfo (genome,
+    # seqlengths) and metadata of the input ranges
+    granges.all <- CombineAssayRanges(
+      assays = assays,
+      features = rownames(x = merged)
+    )
     merged <- as.GRangesAssay(x = merged, ranges = granges.all)
     return(merged)
   }
+}
+
+# Combine the genomic ranges of a list of GRangesAssay objects
+#
+# Takes the union of the ranges stored in each assay and returns them in the
+# order of the requested features, preserving the seqinfo and metadata
+# columns of the input ranges. If the ranges cannot be combined (for example
+# the assays use incompatible genomes), the ranges are rebuilt from the
+# feature names instead.
+#
+# @param assays A list of GRangesAssay objects
+# @param features Character vector of feature names in the merged assay
+#
+# @return A GRanges object with one range per feature
+#
+#' @importFrom S4Vectors mcols mcols<-
+CombineAssayRanges <- function(assays, features) {
+  ranges.list <- lapply(X = assays, FUN = function(x) {
+    gr <- methods::slot(object = x, name = "ranges")
+    if (length(x = gr) != nrow(x = x)) {
+      gr <- GRanges(rownames(x = x))
+    }
+    names(x = gr) <- rownames(x = x)
+    return(gr)
+  })
+  # metadata columns can only be combined when they match across assays
+  mcol.names <- lapply(
+    X = ranges.list, FUN = function(x) colnames(x = mcols(x = x))
+  )
+  if (length(x = unique(x = mcol.names)) > 1) {
+    ranges.list <- lapply(X = ranges.list, FUN = function(x) {
+      mcols(x = x) <- NULL
+      return(x)
+    })
+  }
+  granges.all <- tryCatch(
+    expr = suppressWarnings(
+      expr = do.call(what = c, args = unname(obj = ranges.list))
+    ),
+    error = function(e) {
+      warning(
+        "Could not combine genomic ranges across assays (",
+        conditionMessage(e), "). Rebuilding ranges from feature names; ",
+        "sequence information will not be retained",
+        call. = FALSE
+      )
+      return(NULL)
+    }
+  )
+  if (is.null(x = granges.all)) {
+    return(GRanges(features))
+  }
+  granges.all <- granges.all[!duplicated(x = names(x = granges.all))]
+  idx <- match(x = features, table = names(x = granges.all))
+  if (anyNA(x = idx)) {
+    # should not happen, but fall back to parsing the feature names
+    return(GRanges(features))
+  }
+  granges.all <- granges.all[idx]
+  names(x = granges.all) <- NULL
+  return(granges.all)
 }
 
 # Condense a list of RegionAggregation objects
@@ -2004,6 +2150,28 @@ IsCompatibleRegionAggregation <- function(
     identical(x@regions, y@regions)
 }
 
+#' Merge chromatin assays
+#'
+#' Merge two or more [ChromatinAssay5-class] or [GRangesAssay-class] objects.
+#' Count matrices are combined, and fragment objects and region aggregation
+#' objects are carried over to the merged assay. When all inputs are
+#' [GRangesAssay-class] objects, the genomic ranges for the features of the
+#' merged assay are combined from the inputs and a [GRangesAssay-class] is
+#' returned (with a warning if the feature sets differ). If some inputs are not
+#' [GRangesAssay-class] objects, a [ChromatinAssay5-class] is returned.
+#'
+#' @param x A [ChromatinAssay5-class] or [GRangesAssay-class] object
+#' @param y A single assay or a list of assays to merge with `x`
+#' @param add.cell.ids A character vector with one unique value per assay
+#' being merged. If supplied, the value is prepended to the cell names of the
+#' corresponding assay, separated by an underscore. If `NULL` and the cell
+#' names are not unique across the assays, numeric prefixes (`1_`, `2_`, ...)
+#' are added. Cell names are updated in the count matrices, fragment objects,
+#' and region aggregation objects together, so they remain consistent.
+#' @param ... Arguments passed to other methods
+#'
+#' @return Returns a merged assay
+#' @rdname merge.ChromatinAssay5
 #' @export
 #' @concept assay
 #' @method merge ChromatinAssay5
@@ -2013,120 +2181,143 @@ merge.ChromatinAssay5 <- function(
   add.cell.ids = NULL,
   ...
 ) {
-  # call NextMethod to get merged standard assay object
-  merged <- NextMethod()
-
   # need to do all operations over a list of assays
   assays <- c(x, y)
 
   # if any are standard Assay class, coerce all to Assay and run merge
-  isChromatin <- sapply(
-    X = assays, FUN = function(x) inherits(x = x, what = "ChromatinAssay5")
+  isChromatin <- vapply(
+    X = assays,
+    FUN = function(x) inherits(x = x, what = "ChromatinAssay5"),
+    FUN.VALUE = logical(length = 1L)
   )
   if (!all(isChromatin)) {
     warning(
       "Some assays are not ChromatinAssay5 class, ",
       "coercing ChromatinAssays to standard Assay"
     )
-    assays <- sapply(
-      X = assays, FUN = function(x) as(object = x, Class = "Assay5")
+    assays <- lapply(
+      X = assays,
+      FUN = function(x) {
+        if (inherits(x = x, what = "ChromatinAssay5")) {
+          x <- as(object = x, Class = "Assay5")
+        }
+        return(x)
+      }
     )
     new.assay <- merge(
-      x = assays[[1]], y = assays[2:length(x = assays)], ...
+      x = assays[[1]],
+      y = assays[2:length(x = assays)],
+      add.cell.ids = add.cell.ids,
+      ...
     )
     return(new.assay)
-  } else {
-    # rename cells in each assay
-    # merge.Seurat already does this, so should only happen here when merging
-    # assay objects outside of a Seurat object
+  }
 
-    if (is.null(x = add.cell.ids)) {
-      # check if any cell names clash, if so add a prefix
-      cellnames.all <- sapply(X = assays, FUN = colnames)
-      cellnames.all <- Reduce(f = c, x = cellnames.all)
-      cellname.freq <- table(cellnames.all)
-      if (max(cellname.freq) > 1) {
-        message(
-          "Cell names not unique, ",
-          "adding prefix to enforce unique cell names"
-        )
-        add.cell.ids <- seq_along(along.with = assays)
-      }
+  # rename cells in each assay before merging the matrices, so that the merged
+  # matrix, fragment objects and region aggregation objects all use the same
+  # cell names. merge.Seurat already does this, so should only happen here when
+  # merging assay objects outside of a Seurat object
+  if (is.null(x = add.cell.ids)) {
+    # check if any cell names clash, if so add a prefix
+    cellnames.all <- unlist(
+      x = lapply(X = assays, FUN = colnames), use.names = FALSE
+    )
+    if (anyDuplicated(x = cellnames.all) > 0) {
+      message(
+        "Cell names not unique, ",
+        "adding prefix to enforce unique cell names"
+      )
+      add.cell.ids <- seq_along(along.with = assays)
     }
-    if (!is.null(x = add.cell.ids)) {
-      # a repeated or missing prefix would give cells from different objects
-      # the same name, linking one cell to each object's fragment file
-      if (length(x = add.cell.ids) != length(x = assays)) {
-        stop(
-          "add.cell.ids must contain one value for each object being merged: ",
-          length(x = assays), " objects, but ",
-          ngettext(
-            n = length(x = add.cell.ids),
-            msg1 = "1 cell ID",
-            msg2 = paste(length(x = add.cell.ids), "cell IDs")
-          ), " given"
-        )
-      }
-      if (anyDuplicated(x = add.cell.ids) > 0) {
-        stop("add.cell.ids must be unique")
-      }
-      for (i in seq_along(along.with = assays)) {
-        assays[[i]] <- RenameCells(
-          object = assays[[i]],
-          new.names = paste(
-            add.cell.ids[i], colnames(x = assays[[i]]),
-            sep = "_"
-          )
-        )
-      }
+  }
+  if (!is.null(x = add.cell.ids)) {
+    # a repeated or missing prefix would give cells from different objects
+    # the same name, linking one cell to each object's fragment file
+    if (length(x = add.cell.ids) != length(x = assays)) {
+      stop(
+        "add.cell.ids must contain one value for each object being merged: ",
+        length(x = assays), " objects, but ",
+        ngettext(
+          n = length(x = add.cell.ids),
+          msg1 = "1 cell ID",
+          msg2 = paste(length(x = add.cell.ids), "cell IDs")
+        ), " given"
+      )
     }
+    if (anyDuplicated(x = add.cell.ids) > 0) {
+      stop("add.cell.ids must be unique")
+    }
+    for (i in seq_along(along.with = assays)) {
+      assays[[i]] <- RenameCells(
+        object = assays[[i]],
+        new.names = paste(
+          add.cell.ids[i], colnames(x = assays[[i]]),
+          sep = "_"
+        )
+      )
+    }
+    # merge the renamed assays. add.cell.ids is set to NULL so that the
+    # parent method does not rename cells a second time
+    x <- assays[[1]]
+    y <- assays[2:length(x = assays)]
+    add.cell.ids <- NULL
+  }
 
-    # merge annotations
-    all.annot <- lapply(X = assays, FUN = function(x) Annotation(object = x))
-    annot.present <- !sapply(X = all.annot, FUN = is.null)
-    if (any(annot.present)) {
-      all.annot <- all.annot[annot.present]
-      annot.use <- all.annot[[1]]
-      if (length(x = all.annot) > 1) {
-        for (x in 2:length(x = all.annot)) {
-          if (!identical(x = annot.use, y = all.annot[[x]])) {
-            warning("Annotations do not match, keeping annotation from the
+  # call NextMethod to get merged standard assay object
+  merged <- NextMethod()
+
+  # merge annotations
+  all.annot <- lapply(X = assays, FUN = function(x) Annotation(object = x))
+  annot.present <- !vapply(
+    X = all.annot, FUN = is.null, FUN.VALUE = logical(length = 1L)
+  )
+  if (any(annot.present)) {
+    all.annot <- all.annot[annot.present]
+    annot.use <- all.annot[[1]]
+    if (length(x = all.annot) > 1) {
+      for (i in 2:length(x = all.annot)) {
+        if (!identical(x = annot.use, y = all.annot[[i]])) {
+          warning("Annotations do not match, keeping annotation from the
             first object only")
-          }
         }
       }
-    } else {
-      annot.use <- NULL
     }
-
-    # merge fragments
-    all.frag <- lapply(X = assays, FUN = function(x) Fragments(object = x))
-    all.frag <- Reduce(f = c, x = all.frag)
-    valid.frags <- sapply(X = all.frag, FUN = ValidateHash, verbose = FALSE)
-    if (!all(valid.frags)) {
-      warning("Some fragment files are not valid or not indexed.
-            Removing invalid files from merged ChromatinAssay5")
-      all.frag <- all.frag[valid.frags]
-    }
-
-    # merge region.aggregations
-    all.agg <- lapply(X = assays, FUN = function(x) {
-      RegionAggr(object = x)
-    })
-    # flatten list-of-lists
-    all.agg <- Reduce(f = c, x = all.agg)
-
-    # create new ChromatinAssay5 object
-    # bias, motifs, links, metafeatures not kept
-    merged <- as.ChromatinAssay5(
-      x = merged,
-      annotation = annot.use,
-      fragments = all.frag,
-      bias = NULL,
-      region.aggregation = all.agg
-    )
-    return(merged)
+  } else {
+    annot.use <- NULL
   }
+
+  # merge fragments
+  all.frag <- lapply(X = assays, FUN = function(x) Fragments(object = x))
+  all.frag <- Reduce(f = c, x = all.frag)
+  valid.frags <- vapply(
+    X = all.frag,
+    FUN = ValidateHash,
+    FUN.VALUE = logical(length = 1L),
+    verbose = FALSE
+  )
+  if (!all(valid.frags)) {
+    warning("Some fragment files are not valid or not indexed.
+            Removing invalid files from merged ChromatinAssay5")
+    all.frag <- all.frag[valid.frags]
+  }
+
+  # merge region.aggregations
+  all.agg <- lapply(X = assays, FUN = function(x) {
+    RegionAggr(object = x)
+  })
+  # flatten list-of-lists
+  all.agg <- Reduce(f = c, x = all.agg)
+
+  # create new ChromatinAssay5 object
+  # bias, motifs, links, metafeatures not kept
+  merged <- as.ChromatinAssay5(
+    x = merged,
+    annotation = annot.use,
+    fragments = all.frag,
+    bias = NULL,
+    region.aggregation = all.agg
+  )
+  return(merged)
 }
 
 #' @param i Which columns to retain

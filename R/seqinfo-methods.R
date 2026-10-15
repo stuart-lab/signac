@@ -1,7 +1,7 @@
 #' @include generics.R
 #' @importFrom methods callGeneric
 #' @importFrom SeuratObject DefaultAssay
-#' @importFrom Seqinfo seqinfo seqnames seqlevels sortSeqlevels seqlengths isCircular genome
+#' @importFrom Seqinfo seqinfo seqnames seqlevels seqlengths isCircular genome
 NULL
 
 
@@ -17,8 +17,8 @@ NULL
 #' @aliases seqinfo seqinfo,GRangesAssay-method
 #' @seealso
 #' \itemize{
-#'   \item{[seqinfo][Seqinfo::seqinfo] in the \pkg{Seqinfo} package.}
-#'   \item{[GRangesAssay-class]}
+#'   \item [seqinfo][Seqinfo::seqinfo] in the \pkg{Seqinfo} package.
+#'   \item [GRangesAssay-class]
 #'  }
 #' @exportMethod seqinfo
 #' @concept seqinfo

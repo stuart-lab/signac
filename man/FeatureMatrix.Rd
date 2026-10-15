@@ -57,7 +57,8 @@ this requires the R backend, since \code{fragtk} needs the set of cells up front
 \link[=ChromatinAssay5-class]{ChromatinAssay5} object, the assay's \code{colnames} are used as the
 default. Cell names are matched against the object-level names recorded in
 the \link[=Fragment2-class]{Fragment2} \code{cells} slot; file-level barcodes are resolved
-internally.}
+internally. An error is raised if none of the requested cells are recorded
+in the \link[=Fragment2-class]{Fragment2} \code{cells} slot.}
 
 \item{file.index}{Path to the tabix index (\code{.tbi} or \code{.csi}) for the
 fragment file. If \code{NULL}, the index is located automatically from the
@@ -103,8 +104,15 @@ column of \code{features}. Useful for collapsing exon- or transcript-level
 intervals to gene-level counts.}
 
 \item{keep_all_features}{By default, features on chromosomes not present in
-the fragment file are dropped with a warning. Set \code{keep_all_features = TRUE} to keep every feature in \code{features}; rows for absent chromosomes are
-filled with zeros. Only honored by the R backend (\code{fragtk = FALSE}).}
+the fragment file are dropped with a warning (when several fragment files
+are quantified, a feature is dropped only if its chromosome is absent from
+all of them, and a file lacking the chromosome contributes zero counts).
+An error is raised if no feature is on a chromosome in the fragment
+file(s). Set \code{keep_all_features = TRUE} to keep every feature in
+\code{features}; rows for absent chromosomes are filled with zeros. Applies to
+both the R and \code{fragtk} backends. With the \code{fragtk} backend, features can
+only be dropped when the fragment file has a tabix index; otherwise all
+features are kept.}
 
 \item{process_n}{Number of regions to load into memory at a time, per
 worker. Larger values can be faster but use more memory. Only affects the R

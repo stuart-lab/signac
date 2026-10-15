@@ -183,10 +183,13 @@ MultiCoveragePlot <- function(
     }
   })
 
-  # check if requested link key is present
+  # check if requested link key is present. An empty set of links produces no
+  # link track (LinkPlot returns NULL), so treat it as absent: the shared
+  # link colour scale below is then only added when every region ends with a
+  # link track
   if (!is.null(links)) {
     obj.links <- Links(object = object[[assay[[1]]]])
-    if (is.null(obj.links) || is.null(obj.links[[links]])) {
+    if (is.null(obj.links) || length(x = obj.links[[links]]) == 0) {
       links <- NULL
     }
   }
@@ -306,37 +309,61 @@ MultiCoveragePlot <- function(
     )
   }
 
-  # check number of plots
-  plot_params <- list(
-    show.bulk = show.bulk,
-    bigwig = !is.null(bigwig),
-    annotation = !identical(annotation, FALSE),
-    peaks = peaks,
-    ranges.to.plot = !is.null(ranges_list),
-    links = !is.null(links)
-  )
-  n_plots <- 1 + sum(unlist(lapply(plot_params, isTRUE)))
-
-  # check bigwig plot position
-  if (!is.null(bigwig)) {
-    n_true <- sum(unlist(lapply(plot_params, isTRUE)))
-    if (isTRUE(plot_params$show.bulk)) {
-      if (n_true == 2) {
-        bw_idx <- 1
-      } else {
-        bw_idx <- 3
-      }
-    } else if (n_true == 1) {
-      bw_idx <- 1
-    } else {
-      bw_idx <- 2
+  # count the tracks that were actually produced for each region. A track can
+  # be requested but not produced (for example, peaks for an assay that is
+  # not a GRangesAssay, or a bigWig track when rtracklayer is unavailable).
+  # A combined plot stores every track but the last in $patches$plots, and
+  # the last track is the patchwork object itself
+  n.tracks <- function(p) {
+    if (inherits(x = p, what = "patchwork")) {
+      return(length(x = p$patches$plots) + 1)
     }
+    return(1)
   }
+  get.track <- function(p, j) {
+    if (j < n.tracks(p = p)) {
+      return(p$patches$plots[[j]])
+    }
+    return(p)
+  }
+  set.track <- function(p, j, value) {
+    if (j < n.tracks(p = p)) {
+      p$patches$plots[[j]] <- value
+      return(p)
+    }
+    return(value)
+  }
+  # position of the bigWig track among the tracks of a combined plot, or NA
+  # if no bigWig track was produced. The bigWig track follows the coverage
+  # track and, if shown, the pseudobulk track
+  bigwig.index <- function(p) {
+    if (is.null(x = bigwig)) {
+      return(NA_integer_)
+    }
+    j <- 2L + as.integer(x = isTRUE(x = show.bulk))
+    if (j > n.tracks(p = p)) {
+      return(NA_integer_)
+    }
+    if (!("bw" %in% colnames(x = get.track(p = p, j = j)$data))) {
+      return(NA_integer_)
+    }
+    return(j)
+  }
+  n_plots <- vapply(
+    X = single.plots,
+    FUN = n.tracks,
+    FUN.VALUE = numeric(length = 1)
+  )
+  bw_idx <- vapply(
+    X = single.plots,
+    FUN = bigwig.index,
+    FUN.VALUE = integer(length = 1)
+  )
 
   # rearrange plots
   arranged.plots <- c()
   for (i in seq_along(single.plots)) {
-    if (n_plots > 1) {
+    if (n_plots[[i]] > 1) {
       ## coverage.track
       covplot <- single.plots[[i]]$patches$plots[[1]]
 
@@ -373,7 +400,7 @@ MultiCoveragePlot <- function(
       single.plots[[i]]$patches$plots[[1]] <- covplot
 
       # remove any plot legends
-      for (j in 1:(n_plots - 1)) {
+      for (j in seq_len(length.out = n_plots[[i]] - 1)) {
         currentplot <- single.plots[[i]]$patches$plots[[j]]
         currentplot <- currentplot + theme(
           legend.position = "none"
@@ -384,7 +411,7 @@ MultiCoveragePlot <- function(
         legend.position = "none"
       )
 
-    } else if (n_plots == 1) {
+    } else {
       y_label <- single.plots[[i]]@labels$y
       range <- sub(".*range ([^)]*).*", "\\1", y_label)
       if (i == 1) {
@@ -417,82 +444,70 @@ MultiCoveragePlot <- function(
 
   # remove y axis text from 2nd plot on
   for (i in seq_len(max(0, length(arranged.plots) - 1)) + 1) {
-    if (n_plots > 1) {
-      for (j in 1:(n_plots - 1)) {
-        currentplot <- arranged.plots[[i]]$patches$plots[[j]]
-        currentplot <- currentplot + theme(
-          axis.title.y = element_blank(),
-          strip.text.y.left = element_blank(),
-          axis.text.y = element_blank(),
-          strip.background = element_blank(),
-          axis.ticks.y = element_blank(),
-          line = element_blank()
-        )
+    for (j in seq_len(length.out = n_plots[[i]] - 1)) {
+      currentplot <- arranged.plots[[i]]$patches$plots[[j]]
+      currentplot <- currentplot + theme(
+        axis.title.y = element_blank(),
+        strip.text.y.left = element_blank(),
+        axis.text.y = element_blank(),
+        strip.background = element_blank(),
+        axis.ticks.y = element_blank(),
+        line = element_blank()
+      )
 
-        arranged.plots[[i]]$patches$plots[[j]] <- currentplot
-      }
-      arranged.plots[[i]] <- arranged.plots[[i]] + theme(
-        axis.title.y = element_blank(),
-        strip.text.y.left = element_blank(),
-        strip.background = element_blank(),
-        axis.ticks.y = element_blank(),
-        axis.line.y = element_blank()
-      )
-    } else if (n_plots == 1) {
-      arranged.plots[[i]] <- arranged.plots[[i]] + theme(
-        axis.title.y = element_blank(),
-        strip.text.y.left = element_blank(),
-        strip.background = element_blank(),
-        axis.ticks.y = element_blank(),
-        axis.line.y = element_blank()
-      )
+      arranged.plots[[i]]$patches$plots[[j]] <- currentplot
     }
+    arranged.plots[[i]] <- arranged.plots[[i]] + theme(
+      axis.title.y = element_blank(),
+      strip.text.y.left = element_blank(),
+      strip.background = element_blank(),
+      axis.ticks.y = element_blank(),
+      axis.line.y = element_blank()
+    )
   }
 
   ## move bigwig plot range to sub title
-  if (!is.null(bigwig)) {
-    for (i in seq_along(arranged.plots)) {
-      if (bw_idx != 1) {
-        bwplot <- arranged.plots[[i]]$patches$plots[[bw_idx]]
-      } else {
-        bwplot <- arranged.plots[[i]]
-      }
-
-      # get min max range for bigwig plot
-      max_range <- max(bwplot@data$score)
-      min_range <- min(bwplot@data$score)
-      bw_range <- paste0(min_range, " - ", round(max_range))
-      if (i == 1) {
-        bw_range <- paste0(bw_range, " (score range)")
-      }
-
-      # add as sub title
-      bwplot <- bwplot +
-        labs(subtitle = bw_range) +
-        theme(
-          plot.subtitle = element_text(
-            size = subtitle_size, hjust = 1
-          ),
-          axis.text.y = element_blank()
-        )
-
-      if (bw_idx != 1) {
-        arranged.plots[[i]]$patches$plots[[bw_idx]] <- bwplot
-      } else {
-        arranged.plots[[i]] <- bwplot
-      }
+  for (i in seq_along(arranged.plots)) {
+    if (is.na(x = bw_idx[[i]])) {
+      next
     }
+    bwplot <- get.track(p = arranged.plots[[i]], j = bw_idx[[i]])
+
+    # get min max range for bigwig plot
+    max_range <- max(bwplot@data$score)
+    min_range <- min(bwplot@data$score)
+    bw_range <- paste0(min_range, " - ", round(max_range))
+    if (i == 1) {
+      bw_range <- paste0(bw_range, " (score range)")
+    }
+
+    # add as sub title
+    bwplot <- bwplot +
+      labs(subtitle = bw_range) +
+      theme(
+        plot.subtitle = element_text(
+          size = subtitle_size, hjust = 1
+        ),
+        axis.text.y = element_blank()
+      )
+
+    arranged.plots[[i]] <- set.track(
+      p = arranged.plots[[i]], j = bw_idx[[i]], value = bwplot
+    )
   }
   
   ## make common legend for links
   if (!is.null(links)) {
-    # get global score range
+    # get global score range. The link track is the last track, but it is not
+    # produced for regions without links
     max_score <- 0
     min_score <- 0
     for (i in seq_along(arranged.plots)) {
       scores <- arranged.plots[[i]]@data$score
-      max_score <- max(max(scores), max_score)
-      min_score <- min(min(scores), min_score)
+      if (length(x = scores) > 0 && is.numeric(x = scores)) {
+        max_score <- max(max(scores), max_score)
+        min_score <- min(min(scores), min_score)
+      }
     }
 
     # adjust color gradient
@@ -516,17 +531,9 @@ MultiCoveragePlot <- function(
     )
 
     # change x axis text to chr start-end
-    if (n_plots > 1) {
-      startpos <- min(
-        arranged.plots[[i]]$patches$plots[[1]]$data$position
-      )
-      endpos <- max(
-        arranged.plots[[i]]$patches$plots[[1]]$data$position
-      )
-    } else if (n_plots == 1) {
-      startpos <- min(arranged.plots[[i]]$data$position)
-      endpos <- max(arranged.plots[[i]]$data$position)
-    }
+    covdata <- get.track(p = arranged.plots[[i]], j = 1)$data
+    startpos <- min(covdata$position)
+    endpos <- max(covdata$position)
 
     x_label <- arranged.plots[[i]]@labels$x
     chrpos <- sub(" position \\(bp\\)", "", x_label)
@@ -586,9 +593,9 @@ MultiCoveragePlot <- function(
 #' @param bigwig.scale Scaling to apply to data from different bigwig files.
 #' Can be:
 #' \itemize{
-#' \item{common: plot each bigwig on a common scale (default)}
-#' \item{separate: plot each bigwig on a separate scale ranging from zero to the
-#' maximum value for that bigwig file within the plotted region}
+#' \item common: plot each bigwig on a common scale (default)
+#' \item separate: plot each bigwig on a separate scale ranging from zero to the
+#' maximum value for that bigwig file within the plotted region
 #' }
 #' @param ymax Maximum value for Y axis. Can be one of:
 #'  - `NULL`: set to the highest value among all the tracks (default)
@@ -1475,15 +1482,16 @@ globalVariables(
 #' Optionally, a list of such lists can be supplied for multi-assay plotting.
 #' Each element is labelled by its name in the list, or, if the list is
 #' unnamed, by the "assay" parameter stored by [RegionMatrix()].
-#' @param window Smoothing window to apply
+#' @param window Smoothing window to apply (number of bases summed into each
+#' bin). Defaults to `(upstream + downstream) / 30`, rounded and at least 1.
 #' @param normalize Normalize by number of cells in each group
 #' @param order Order regions by the total number of fragments in the region
 #' across all included identities
-#' @param upstream Number of bases to include upstream of region. If NULL, use
-#' all bases that were included in the `RegionMatrix` function call. Note
-#' that this value cannot be larger than the value for `upstream` given in
-#' the original `RegionMatrix` function call. If NULL, use parameters that
-#' were given in the `RegionMatrix` function call
+#' @param upstream Number of bases to include upstream of region. If NULL
+#' (default), use all bases that were included in the `RegionMatrix` function
+#' call (when several matrices are supplied, the smallest stored value). This
+#' value cannot be larger than the value for `upstream` given in the original
+#' `RegionMatrix` function call; an error is raised if it is.
 #' @param downstream Number of bases to include downstream of region. See
 #' documentation for `upstream`
 #' @param max.cutoff Maximum cutoff value. Data above this value will be clipped
@@ -1521,18 +1529,27 @@ RegionHeatmap <- function(
   idents = NULL,
   group.order = NULL,
   normalize = TRUE,
-  upstream = 3000,
-  downstream = 3000,
+  upstream = NULL,
+  downstream = NULL,
   max.cutoff = "q95",
   cols = NULL,
   min.counts = 1,
-  window = (upstream + downstream) / 30,
+  window = max(1L, round(x = (upstream + downstream) / 30)),
   order = TRUE,
   nrow = NULL
 ) {
   # for multiassay support
   object <- NameRegionMatrixList(object = object)
   assay <- names(x = object)
+
+  # resolve the flanking regions before the window default is evaluated
+  flanks <- ResolveRegionFlanks(
+    object = object,
+    upstream = upstream,
+    downstream = downstream
+  )
+  upstream <- flanks$upstream
+  downstream <- flanks$downstream
 
   if (is.null(x = cols)) {
     colors_all <- hue_pal()(length(x = assay))
@@ -1556,9 +1573,6 @@ RegionHeatmap <- function(
     matlist <- object[[j]]$matrix
     cells.per.group <- object[[j]]$parameters$cells
 
-    upstream <- upstream %||% upstream.max
-    downstream <- downstream %||% downstream.max
-
     # define clipping
     cols.keep <- (upstream.max - upstream + 1):(upstream.max + downstream + 1)
 
@@ -1578,7 +1592,7 @@ RegionHeatmap <- function(
 
     # remove low count
     matlist <- lapply(X = matlist, FUN = function(x) {
-      x[rows.retain, ]
+      x[rows.retain, , drop = FALSE]
     })
 
     if (order && j == 1) {
@@ -1592,11 +1606,11 @@ RegionHeatmap <- function(
       m <- matlist[[i]]
 
       # clip up/downstream
-      m <- m[, cols.keep]
+      m <- m[, cols.keep, drop = FALSE]
       colnames(m) <- seq_len(length.out = ncol(x = m))
 
       if (order) {
-        m <- m[order.use, ]
+        m <- m[order.use, , drop = FALSE]
       }
 
       if (normalize) {
@@ -1730,13 +1744,14 @@ RegionHeatmap <- function(
 #' Optionally, a list of such lists can be supplied for multi-assay plotting.
 #' Each element is labelled by its name in the list, or, if the list is
 #' unnamed, by the "assay" parameter stored by [RegionMatrix()].
-#' @param window Smoothing window to apply
+#' @param window Smoothing window to apply (number of bases summed into each
+#' bin). Defaults to `(upstream + downstream) / 500`, rounded and at least 1.
 #' @param normalize Normalize by number of cells in each group
-#' @param upstream Number of bases to include upstream of region. If NULL, use
-#' all bases that were included in the `RegionMatrix` function call. Note
-#' that this value cannot be larger than the value for `upstream` given in
-#' the original `RegionMatrix` function call. If NULL, use parameters that
-#' were given in the `RegionMatrix` function call
+#' @param upstream Number of bases to include upstream of region. If NULL
+#' (default), use all bases that were included in the `RegionMatrix` function
+#' call (when several matrices are supplied, the smallest stored value). This
+#' value cannot be larger than the value for `upstream` given in the original
+#' `RegionMatrix` function call; an error is raised if it is.
 #' @param downstream Number of bases to include downstream of region. See
 #' documentation for `upstream`
 #' @param idents Cell identities to include. Note that cells cannot be
@@ -1766,12 +1781,21 @@ RegionPlot <- function(
   normalize = TRUE,
   upstream = NULL,
   downstream = NULL,
-  window = (upstream + downstream) / 500,
+  window = max(1L, round(x = (upstream + downstream) / 500)),
   nrow = NULL
 ) {
   # for multiassay support
   object <- NameRegionMatrixList(object = object)
   assay <- names(x = object)
+
+  # resolve the flanking regions before the window default is evaluated
+  flanks <- ResolveRegionFlanks(
+    object = object,
+    upstream = upstream,
+    downstream = downstream
+  )
+  upstream <- flanks$upstream
+  downstream <- flanks$downstream
 
   all.assay <- data.frame()
   for (j in seq_along(along.with = object)) {
@@ -1779,9 +1803,6 @@ RegionPlot <- function(
     downstream.max <- object[[j]]$parameters$downstream
     matlist <- object[[j]]$matrix
     cells.per.group <- object[[j]]$parameters$cells
-
-    upstream <- upstream %||% upstream.max
-    downstream <- downstream %||% downstream.max
 
     # define clipping
     cols.keep <- (upstream.max - upstream + 1):(upstream.max + downstream + 1)
@@ -1799,7 +1820,7 @@ RegionPlot <- function(
       m <- matlist[[i]]
 
       # clip up/downstream
-      m <- m[, cols.keep]
+      m <- m[, cols.keep, drop = FALSE]
       colnames(m) <- seq_len(length.out = ncol(x = m))
 
       if (normalize) {
@@ -1885,7 +1906,7 @@ SingleCoveragePlot <- function(
   assay.scale = "common",
   show.bulk = FALSE,
   expression.assay = NULL,
-  expression.slot = "data",
+  expression.layer = "data",
   annotation = TRUE,
   peaks = TRUE,
   peaks.group.by = NULL,
@@ -1933,7 +1954,6 @@ SingleCoveragePlot <- function(
       paste(valid.assay.scale, collapse = ", ")
     )
   }
-  cells <- cells %||% Cells(x = object)
   assay <- assay %||% DefaultAssay(object = object)
   if (!inherits(x = assay, what = "list")) {
     assay <- list(assay)
@@ -1945,12 +1965,26 @@ SingleCoveragePlot <- function(
   })
   is.granges <- inherits(x = object[[assay[[1]]]], what = "GRangesAssay")
   if (length(colnames(object)) > length(colnames(object[[assay[[1]]]]))) {
+    # the object contains cells that are not in the chromatin assay. Rebuild
+    # it with only the chromatin assay cells, carrying the active identities
+    # across (the rebuilt object would otherwise have default identities)
+    active.idents <- Idents(object = object)
     object <- UpdateChromatinObject(
       object = object,
       chromatin.assay = assay,
       expression.assay = expression.assay,
       features = features
     )
+    Idents(object = object) <- droplevels(
+      x = active.idents[colnames(x = object)]
+    )
+  }
+  # resolve cells after any rebuild, so that only cells present in the
+  # chromatin assay are used
+  cells <- cells %||% Cells(x = object)
+  cells <- intersect(x = cells, y = colnames(x = object))
+  if (length(x = cells) == 0) {
+    stop("None of the requested cells are present in the chromatin assay")
   }
   if (!is.null(x = group.by)) {
     Idents(object = object) <- group.by
@@ -2046,22 +2080,29 @@ SingleCoveragePlot <- function(
     } else if (length(x = bigwig.type) != length(x = bigwig)) {
       stop("Must supply a bigWig track type for each bigWig file")
     }
+    # bigWig types can be given as a list, so flatten them to a character
+    # vector before counting the files of each type
+    bigwig.type <- unlist(x = bigwig.type)
     unique.types <- unique(x = bigwig.type)
     bw.all <- list()
     for (i in seq_along(unique.types)) {
       bw.use <- which(x = bigwig.type == unique.types[[i]])
-      bw.all[[i]] <- BigwigTrack(
+      # BigwigTrack returns NULL when it cannot read bigWig files (Windows,
+      # or rtracklayer not installed). Assign with [ so that a NULL keeps its
+      # slot and the heights stay aligned; CombineTracks drops it
+      bw.all[i] <- list(BigwigTrack(
         region = region,
         bigwig = bigwig[bw.use],
         type = unique.types[[i]],
         bigwig.scale = bigwig.scale,
         ymax = ymax,
         max.downsample = max.downsample
-      )
+      ))
     }
+    # one height per unique type, in the same order as bw.all
     bigwig.tracks <- CombineTracks(
       plotlist = bw.all,
-      heights = table(unlist(x = bigwig.type))
+      heights = as.vector(x = table(bigwig.type)[unique.types])
     )
   } else {
     bigwig.tracks <- NULL
@@ -2073,7 +2114,7 @@ SingleCoveragePlot <- function(
       assay = expression.assay,
       idents = idents,
       group.by = group.by,
-      slot = expression.slot
+      layer = expression.layer
     )
     widths <- c(10, length(x = features))
   } else {
@@ -2101,15 +2142,17 @@ SingleCoveragePlot <- function(
     linkplot.list <- list()
     for (i in seq_along(along.with = links)) {
       # generate links plot for each key
-      linkplot.list[[i]] <- LinkPlot(
+      # LinkPlot returns NULL when there are no links to show
+      linkplot.list[i] <- list(LinkPlot(
         object = object[[assay[[1]]]],
         region = region,
         key = links[[i]]
-      )
-      if (length(x = links) > 1) {
+      ))
+      if (length(x = links) > 1 && !is.null(x = linkplot.list[[i]])) {
         linkplot.list[[i]] <- linkplot.list[[i]] + ylab(links[[i]])
       }
     }
+    linkplot.list <- Filter(f = Negate(f = is.null), x = linkplot.list)
     if (length(x = linkplot.list) > 0) {
       link.plot <- CombineTracks(
         plotlist = linkplot.list,
@@ -2192,8 +2235,13 @@ SingleCoveragePlot <- function(
       downsample.rate = downsample.rate,
       max.downsample = max.downsample
     ) +
-      scale_fill_manual(values = "grey") +
       ylab("")
+    if (length(x = cm.list) == 1) {
+      # a single assay is filled by group, and the bulk has one group
+      bulk.plot <- bulk.plot + scale_fill_manual(values = "grey")
+    }
+    # with several assays the bulk track is filled by assay, so keep the
+    # default assay colours used by the main coverage track
   } else {
     bulk.plot <- NULL
   }
@@ -2538,15 +2586,15 @@ CoverageTrack <- function(
 #' Additional information can be layered on the coverage plot by setting several
 #' different options in the CoveragePlot function. This includes showing:
 #' \itemize{
-#' \item{gene annotations}
-#' \item{peak positions}
-#' \item{additional genomic ranges}
-#' \item{additional data stored in a bigWig file, which may be hosted remotely}
-#' \item{gene or protein expression data alongside coverage tracks}
-#' \item{peak-gene links}
-#' \item{the position of individual sequenced fragments as a heatmap}
-#' \item{data for multiple chromatin assays simultaneously}
-#' \item{a pseudobulk for all cells combined}
+#' \item gene annotations
+#' \item peak positions
+#' \item additional genomic ranges
+#' \item additional data stored in a bigWig file, which may be hosted remotely
+#' \item gene or protein expression data alongside coverage tracks
+#' \item peak-gene links
+#' \item the position of individual sequenced fragments as a heatmap
+#' \item data for multiple chromatin assays simultaneously
+#' \item a pseudobulk for all cells combined
 #' }
 #'
 #' @param object A Seurat object
@@ -2567,9 +2615,9 @@ CoverageTrack <- function(
 #' on a single track with transparancy applied.
 #' @param assay.scale Scaling to apply to data from different assays. Can be:
 #' \itemize{
-#' \item{common: plot all assays on a common scale (default)}
-#' \item{separate: plot each assay on a separate scale ranging from zero to the
-#' maximum value for that assay within the plotted region}
+#' \item common: plot all assays on a common scale (default)
+#' \item separate: plot each assay on a separate scale ranging from zero to the
+#' maximum value for that assay within the plotted region
 #' }
 #' @param show.bulk Include coverage track for all cells combined (pseudo-bulk).
 #' Note that this will plot the combined accessibility for all cells included in
@@ -2577,8 +2625,8 @@ CoverageTrack <- function(
 #' @param expression.assay Name of the assay containing expression data to plot
 #' alongside accessibility tracks. Only needed if supplying `features`
 #' argument.
-#' @param expression.slot Name of slot to pull expression data from. Only needed
-#' if supplying the `features` argument.
+#' @param expression.layer Name of layer to pull expression data from. Only
+#' needed if supplying the `features` argument.
 #' @param annotation Display gene annotations. Set to TRUE or FALSE to control
 #' whether genes models are displayed, or choose "transcript" to display all
 #' transcript isoforms, or "gene" to display gene models only (same as setting
@@ -2651,7 +2699,7 @@ CoverageTrack <- function(
 #' and a longer period of time needed to draw the plot.
 #' @param gwas GWAS summary statistics to display on the plot. Can be the path
 #' to a GWAS-SSF file on-disk or a dataframe in the GWAS-SSF format.
-#' @param gwas.ld.file Path to LD data file for coloring GWAS points by r².
+#' @param gwas.ld.file Path to LD data file for coloring GWAS points by \eqn{r^2}.
 #' Optional.
 #' @param gwas.ld.lead.snp Lead SNP for LD calculations.
 #' Required if gwas.ld.file provided.
@@ -2679,11 +2727,13 @@ CoverageTrack <- function(
 #' NULL, the `ALPHA_GENOME_API_KEY` environment variable is used.
 #' @param avi.max.workers Number of concurrent Atlas API requests.
 #' @param avi.verbose Show Atlas query progress and fallback messages.
+#' @param expression.slot Deprecated; use `expression.layer`.
 #' @param ... Additional arguments passed to [patchwork::wrap_plots()]
 #'
 #' @importFrom patchwork wrap_plots
 #' @importFrom SeuratObject DefaultAssay
 #' @importFrom Seqinfo genome
+#' @importFrom lifecycle is_present deprecated deprecate_warn
 #' @export
 #' @concept visualization
 #' @return Returns a [patchwork::patchwork()] object
@@ -2739,7 +2789,7 @@ CoveragePlot <- function(
   assay.scale = "common",
   show.bulk = FALSE,
   expression.assay = "RNA",
-  expression.slot = "data",
+  expression.layer = "data",
   annotation = TRUE,
   peaks = TRUE,
   peaks.group.by = NULL,
@@ -2779,8 +2829,17 @@ CoveragePlot <- function(
   avi.api.key = NULL,
   avi.max.workers = 4,
   avi.verbose = FALSE,
+  expression.slot = deprecated(),
   ...
 ) {
+  if (is_present(arg = expression.slot)) {
+    deprecate_warn(
+      when = "2.0.0",
+      what = "CoveragePlot(expression.slot)",
+      with = "CoveragePlot(expression.layer)"
+    )
+    expression.layer <- expression.slot
+  }
   if (inherits(x = region, what = "GRanges") && length(x = region) > 1) {
     region <- as.list(x = split(x = region, f = seq_along(region)))
   } else if (length(x = region) == 1) {
@@ -2814,7 +2873,7 @@ CoveragePlot <- function(
         region = region[[x]],
         features = features,
         expression.assay = expression.assay,
-        expression.slot = expression.slot,
+        expression.layer = expression.layer,
         show.bulk = show.bulk,
         annotation = annotation,
         peaks = peaks,
@@ -3068,7 +3127,8 @@ FragmentHistogram <- function(
 #' @param widths Relative widths for each plot. Only required if adding a gene
 #' expression panel. If NULL, main plots will be 8x the width of the gene
 #' expression panel
-#' @return Returns a patchworked ggplot2 object
+#' @return Returns a patchworked ggplot2 object. `NULL` entries in
+#' `plotlist` are dropped; if no plots remain, `NULL` is returned.
 #' @export
 #' @importFrom ggplot2 theme element_blank
 #' @importFrom patchwork wrap_plots plot_layout guide_area
@@ -3087,10 +3147,18 @@ CombineTracks <- function(
   expression.index = 1
 ) {
   # remove any that are NULL
-  nullplots <- sapply(X = plotlist, FUN = is.null)
+  nullplots <- vapply(
+    X = plotlist,
+    FUN = is.null,
+    FUN.VALUE = logical(length = 1)
+  )
   plotlist <- plotlist[!nullplots]
   heights <- heights[!nullplots]
 
+  if (length(x = plotlist) == 0) {
+    # nothing to combine, for example when every track could not be created
+    return(NULL)
+  }
   if (length(x = plotlist) == 1) {
     return(plotlist[[1]])
   }
@@ -3179,7 +3247,7 @@ CombineTracks <- function(
 #' @importFrom S4Vectors mcols<-
 #' @importFrom GenomicRanges start end
 #' @importFrom IRanges subsetByOverlaps
-#' @importFrom Seqinfo seqnames
+#' @importFrom Seqinfo seqnames seqlevels
 #' @importFrom ggplot2 ggplot aes geom_segment theme_classic theme xlab ylab scale_color_manual element_blank
 #' @examples
 #' \donttest{
@@ -3190,7 +3258,7 @@ CombineTracks <- function(
 #' PeakPlot(atac_small, region = "chr1:710000-715000", color = "red")
 #'
 #' # color by a variable in the feature metadata
-#' PeakPlot(atac_small, region = "chr1:710000-715000", group.by = "count")
+#' PeakPlot(atac_small, region = "chr1:710000-715000", group.by = "GC.percent")
 #' }
 PeakPlot <- function(
   object,
@@ -3226,8 +3294,14 @@ PeakPlot <- function(
     extend.upstream = extend.upstream,
     extend.downstream = extend.downstream
   )
-  # subset to covered range
-  peak.intersect <- subsetByOverlaps(x = peaks, ranges = region)
+  # subset to covered range. A region on a sequence with no peaks has no
+  # sequence levels in common with the peaks, which subsetByOverlaps would
+  # warn about, so return an empty set directly
+  if (any(as.character(x = seqnames(x = region)) %in% seqlevels(x = peaks))) {
+    peak.intersect <- subsetByOverlaps(x = peaks, ranges = region)
+  } else {
+    peak.intersect <- peaks[0]
+  }
   peak.df <- as.data.frame(x = peak.intersect)
   start.pos <- start(x = region)
   end.pos <- end(x = region)
@@ -3775,9 +3849,9 @@ ExpressionPlot <- function(
 #'
 #' @concept mito
 #' @concept visualization
+#' @importFrom scales comma
 #' @export
 #' @importFrom ggplot2 ggplot aes geom_point labs scale_y_log10 geom_vline geom_hline theme_classic scale_color_manual theme
-#' @importFrom scales comma
 VariantPlot <- function(
   variants,
   min.cells = 2,
@@ -4287,6 +4361,7 @@ TilePlot <- function(
 #' @importFrom RcppRoll roll_sum
 #' @importFrom Matrix rowSums
 #' @importFrom tidyr pivot_longer
+#' @importFrom tidyselect all_of
 #' @importFrom utils head
 ComputeTile <- function(
   cutmatrix,
@@ -4327,7 +4402,7 @@ ComputeTile <- function(
   smoothed$bin <- seq_len(length.out = nrow(x = smoothed))
   smoothed <- pivot_longer(
     data = smoothed,
-    cols = cells.use
+    cols = all_of(x = cells.use)
   )
 
   smoothed$group <- groups[smoothed$name]
@@ -4442,6 +4517,13 @@ reformat_annotations <- function(
   tick.freq <- total.width / 8
   annotation <- annotation[annotation$type == "exon"]
   exons <- as.data.frame(x = annotation, row.names = NULL)
+  # keep only the exons within the plotted region, clipping those that cross
+  # its boundaries. The genes are selected by overlap with the region but all
+  # their exons are returned, and exons outside the x-axis limits would
+  # otherwise be dropped by ggplot2 with a warning
+  exons <- exons[exons$end >= start.pos & exons$start <= end.pos, , drop = FALSE]
+  exons$start <- pmax(exons$start, start.pos)
+  exons$end <- pmin(exons$end, end.pos)
   if (collapse_transcript) {
     annotation <- split(
       x = annotation,
@@ -4545,6 +4627,50 @@ record_overlapping <- function(
   }
   return(idx)
 }
+
+# Resolve the upstream and downstream flanks used by RegionHeatmap/RegionPlot
+#
+# @param object A named list of RegionMatrix outputs (see
+# NameRegionMatrixList)
+# @param upstream Requested upstream flank, or NULL to use the flank stored by
+# RegionMatrix
+# @param downstream Requested downstream flank, or NULL to use the flank
+# stored by RegionMatrix
+# @return A list with elements "upstream" and "downstream"
+ResolveRegionFlanks <- function(object, upstream = NULL, downstream = NULL) {
+  upstream.max <- vapply(
+    X = object,
+    FUN = function(x) as.numeric(x = x$parameters$upstream),
+    FUN.VALUE = numeric(length = 1)
+  )
+  downstream.max <- vapply(
+    X = object,
+    FUN = function(x) as.numeric(x = x$parameters$downstream),
+    FUN.VALUE = numeric(length = 1)
+  )
+  # when comparing several assays, default to the flanks that every matrix
+  # covers
+  upstream <- upstream %||% min(upstream.max)
+  downstream <- downstream %||% min(downstream.max)
+  for (flank in c("upstream", "downstream")) {
+    value <- if (flank == "upstream") upstream else downstream
+    stored <- if (flank == "upstream") upstream.max else downstream.max
+    if (length(x = value) != 1 || !is.numeric(x = value) ||
+          is.na(x = value) || value < 0) {
+      stop(flank, " must be a single non-negative number or NULL")
+    }
+    if (any(value > stored)) {
+      stop(
+        "Requested ", flank, " (", value, " bp) is larger than the ", flank,
+        " region stored by RegionMatrix (", min(stored), " bp). Set ", flank,
+        " to NULL or a value no larger than ", min(stored),
+        ", or re-run RegionMatrix with a larger ", flank, " value"
+      )
+    }
+  }
+  return(list(upstream = upstream, downstream = downstream))
+}
+
 
 # Label a RegionMatrix result, or a list of them, by assay
 #

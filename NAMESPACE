@@ -66,7 +66,6 @@ S3method(Footprint,Seurat)
 S3method(Fragments,ChromatinAssay5)
 S3method(Fragments,Seurat)
 S3method(GetAssayData,ChromatinAssay5)
-S3method(GetAssayData,GRangesAssay)
 S3method(GetLinkedGenes,Assay5)
 S3method(GetLinkedGenes,ChromatinAssay5)
 S3method(GetLinkedGenes,Seurat)
@@ -389,8 +388,7 @@ importFrom(Seqinfo,
   seqinfo,
   seqlengths,
   seqlevels,
-  seqnames,
-  sortSeqlevels
+  seqnames
 )
 importFrom(SeuratObject,
   "Idents<-",
@@ -415,8 +413,6 @@ importFrom(SeuratObject,
   Layers,
   Project,
   RenameCells,
-  RenameIdents,
-  RowMergeSparseMatrices,
   SetAssayData,
   VariableFeatures,
   WhichCells,
@@ -553,10 +549,7 @@ importFrom(stats,
 importFrom(stringi,stri_split_fixed)
 importFrom(tidyr,pivot_longer)
 importFrom(tidyselect,all_of)
-importFrom(tools,
-  file_ext,
-  md5sum
-)
+importFrom(tools,md5sum)
 importFrom(utils,
   globalVariables,
   head,

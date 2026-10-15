@@ -12,9 +12,13 @@
 \arguments{
 \item{x}{A Motif object}
 
-\item{features}{Which features to retain}
+\item{features}{Which features to retain (names, indices, or a logical
+vector). Features not present in the motif matrix are ignored. If \code{NULL},
+all features are retained.}
 
-\item{motifs}{Which motifs to retain}
+\item{motifs}{Which motifs to retain (motif IDs, indices, or a logical
+vector). Motifs not present in the object are ignored. If \code{NULL}, all motifs
+are retained.}
 
 \item{...}{Arguments passed to other methods}
 

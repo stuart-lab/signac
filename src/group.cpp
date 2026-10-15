@@ -1,5 +1,10 @@
 #include <Rcpp.h>
 #include <zlib.h>
+#include <climits>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
 #include "fragment_utils.h"
 
 // [[Rcpp::export]]
@@ -10,7 +15,7 @@ SEXP groupCommand(
     bool verbose = true
 ) {
   // opening gzipped compressed stream
-  gzFile fileHandler = gzopen(fragments.c_str(), "rb");
+  signac::FragmentReader reader(fragments, 4096);
 
   // determine if we read the whole file or the first n lines
   bool read_part {false};
@@ -18,18 +23,7 @@ SEXP groupCommand(
     read_part = true;
   }
 
-  // return empty list if it can't find the file
-  if (fileHandler == NULL) {
-    Rcpp::Rcerr << "can't open file" << std::flush;
-    return (Rcpp::DataFrame::create());
-  }
-
-  // C based buffered string parsing
-  char* cb_char;
   size_t line_counter {1};
-  uint32_t buffer_length = 4096;
-  std::vector<char> buffer_store(buffer_length);
-  char *buffer = buffer_store.data();
 
   // Hash Map storing the count data
   std::unordered_map<std::string, size_t> index_hash;
@@ -40,8 +34,10 @@ SEXP groupCommand(
     has_whitelist = true;
     Rcpp::StringVector whitelist_cells(some_whitelist_cells);
     for (R_xlen_t i=0; i<whitelist_cells.size(); i++) {
-      index_hash.emplace(Rcpp::as<std::string>(whitelist_cells[i]),
-                         index_hash.size());
+      // keep indices contiguous if the whitelist contains duplicates
+      index_hash.emplace(
+        Rcpp::as<std::string>(whitelist_cells[i]), index_hash.size()
+      );
     }
 
     num_whitelist_cells = index_hash.size();
@@ -52,14 +48,14 @@ SEXP groupCommand(
     }
   }
 
-  // char * to string extraction
   std::string cb_seq, line_seq;
   cb_seq.reserve(2048);
-  line_seq.reserve(buffer_length);
+  line_seq.reserve(4096);
+  signac::Fields fields;
 
   // metadata from fragments file
-  size_t start, end, reads;
-  std::vector<size_t> freq_count, mono_nuc_count, nuc_free_count, read_count;
+  long long start, end, reads;
+  std::vector<uint64_t> freq_count, mono_nuc_count, nuc_free_count, read_count;
   // if we have external cells reserve the size
   if (has_whitelist) {
     freq_count.assign(num_whitelist_cells, 0);
@@ -68,76 +64,43 @@ SEXP groupCommand(
     read_count.assign(num_whitelist_cells, 0);
   }
 
-  // skip header if present
-  bool eof_check;
-  while ((eof_check = gzgets(fileHandler, buffer, buffer_length)) !=0) {
-    line_seq.clear();
-    line_seq.append(buffer);
-
-    if (line_seq.at(0) != '#') {
-      break;
-    }
-  }
-
-  if (!eof_check) {
-    Rcpp::Rcerr << "Error: fragment file contains header only" << std::flush;
-    gzclose(fileHandler);
-    return (Rcpp::DataFrame::create());
+  if (!reader.next(line_seq)) {
+    signac::fail("Fragment file ", fragments, " contains no fragments");
   }
 
   // looping over the fragments file
   do {
-    if (!fragmentLineComplete(buffer, fileHandler)) {
-      Rcpp::Rcerr << "Error: fragment file line exceeds maximum length ("
-                  << buffer_length << " bytes)\n" << std::flush;
-      gzclose(fileHandler);
-      return (Rcpp::DataFrame::create());
-    }
-    cb_char = strtok ( buffer, "\t" );
-    
-    if (cb_char == NULL) {
-      Rcpp::Rcerr << "Error: fragment file lines too long\n" << std::flush;
-      gzclose(fileHandler);
-      return (Rcpp::DataFrame::create());
-    }
+    signac::require_fields(reader, line_seq, 5, fields);
 
-    for (auto i=1; i<=4; i++) {
-      cb_char = strtok (NULL, "\t");
-      
-      if (cb_char == NULL) {
-        Rcpp::Rcerr << "Error: fragment file lines too long\n" << std::flush;
-        gzclose(fileHandler);
-        return (Rcpp::DataFrame::create());
-      }
-
-      switch(i) {
-      case 3:
-        cb_seq.clear();
-        cb_seq.append(cb_char);
-        break;
-      case 1:
-        start = atoi(cb_char);
-        break;
-      case 2:
-        end = atoi(cb_char);
-        break;
-      case 4:
-        reads = atoi(cb_char);
-        break;
-      }
+    // genomic coordinates must fit in a 32-bit signed integer (GRanges/tabix)
+    if (!signac::parse_integer(fields.ptr[1], fields.len[1], 0, INT_MAX, start)) {
+      signac::fail("Line ", reader.line_number(), " of fragment file ", fragments,
+                   ": invalid start coordinate '",
+                   std::string(fields.ptr[1], fields.len[1]),
+                   "' (expected an integer between 0 and ", INT_MAX, ")");
     }
-
-    // end is unsigned, so a malformed record with end < start would wrap to a
-    // huge width and be silently miscategorised
+    if (!signac::parse_integer(fields.ptr[2], fields.len[2], 0, INT_MAX, end)) {
+      signac::fail("Line ", reader.line_number(), " of fragment file ", fragments,
+                   ": invalid end coordinate '",
+                   std::string(fields.ptr[2], fields.len[2]),
+                   "' (expected an integer between 0 and ", INT_MAX, ")");
+    }
     if (end < start) {
-      Rcpp::Rcerr << "Error: fragment end is before fragment start on line "
-                  << line_counter << "\n" << std::flush;
-      gzclose(fileHandler);
-      return (Rcpp::DataFrame::create());
+      signac::fail("Line ", reader.line_number(), " of fragment file ", fragments,
+                   ": end coordinate (", end, ") is less than start coordinate (",
+                   start, ")");
     }
-    size_t frag_width = end - start;
-    uint8_t nuc_free_inc = frag_width < 147 ? 1: 0;
-    uint8_t mono_inc = (frag_width >= 147) and (frag_width < 294) ? 1: 0;
+    if (!signac::parse_integer(fields.ptr[4], fields.len[4], 0, LLONG_MAX, reads)) {
+      signac::fail("Line ", reader.line_number(), " of fragment file ", fragments,
+                   ": invalid read count '",
+                   std::string(fields.ptr[4], fields.len[4]),
+                   "' (expected a non-negative integer)");
+    }
+    cb_seq.assign(fields.ptr[3], fields.len[3]);
+
+    long long frag_length = end - start;
+    uint8_t nuc_free_inc = frag_length < 147 ? 1: 0;
+    uint8_t mono_inc = (frag_length >= 147) and (frag_length < 294) ? 1: 0;
 
     // index of the cellular barcode
     size_t cb_idx = index_hash.size();
@@ -151,7 +114,7 @@ SEXP groupCommand(
         freq_count.emplace_back(1);
         mono_nuc_count.emplace_back(mono_inc);
         nuc_free_count.emplace_back(nuc_free_inc);
-        read_count.emplace_back(reads);
+        read_count.emplace_back(static_cast<uint64_t>(reads));
       }
     } else {
       // extracting the index
@@ -161,7 +124,7 @@ SEXP groupCommand(
       freq_count[cb_idx] += 1;
       if (mono_inc > 0) mono_nuc_count[cb_idx] += mono_inc;
       if (nuc_free_inc > 0) nuc_free_count[cb_idx] += nuc_free_inc;
-      read_count[cb_idx] += reads;
+      read_count[cb_idx] += static_cast<uint64_t>(reads);
     }
 
     line_counter += 1;
@@ -171,31 +134,20 @@ SEXP groupCommand(
       }
     }
 
-    if (verbose) {
-      if (line_counter % 10000000 == 0) {
-        Rcpp::Rcerr << "\r                                                  ";
-      }
-
-      if (line_counter % 1000000 == 0) {
-        Rcpp::Rcerr << "\rDone Processing " << line_counter / 1000000
-                    << " million lines";
-      }
-    }
+    signac::report_progress(line_counter, verbose);
     if (line_counter % 2000000 == 0) {
       Rcpp::checkUserInterrupt();
     }
-    line_seq.clear();
-  } while(gzgets(fileHandler, buffer, buffer_length) !=0 );
+  } while (reader.next(line_seq));
 
   // Back to line
-  Rcpp::Rcerr << "\n" << std::flush;
-
-  //Cleanup
-  gzclose(fileHandler);
+  if (verbose) {
+    Rcpp::Rcerr << "\n" << std::flush;
+  }
 
   // extracting cellular barcode names
   std::vector<std::string> keys(index_hash.size());
-  for(auto kv : index_hash) {
+  for (const auto& kv : index_hash) {
     keys[kv.second] = kv.first;
   }
 

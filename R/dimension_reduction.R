@@ -194,7 +194,6 @@ RunSVD.default <- function(
 
 # from SeuratObject (not exported)
 #' @importFrom SeuratObject VariableFeatures LayerData
-#' @importFrom stats var
 PrepDR5 <- function(
   object,
   features = NULL,

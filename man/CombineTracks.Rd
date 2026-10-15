@@ -32,7 +32,8 @@ entries) of the plot that the expression plot is aligned with. Default: the
 first plot.}
 }
 \value{
-Returns a patchworked ggplot2 object
+Returns a patchworked ggplot2 object. \code{NULL} entries in
+\code{plotlist} are dropped; if no plots remain, \code{NULL} is returned.
 }
 \description{
 This can be used to combine coverage plots, peak region plots, gene

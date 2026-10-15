@@ -26,7 +26,7 @@ If a number is provided, regions will be selected to match the sequence
 characteristics of the query features. To match the sequence characteristics,
 these characteristics must be stored in the feature metadata for the assay.
 This can be added using the \code{\link[=RegionStats]{RegionStats()}} function. If \code{NULL}, use all
-features in the assay.}
+features in the requested assay.}
 
 \item{assay}{Which assay to use. Default is the active assay}
 
@@ -49,7 +49,7 @@ columns:
 motif
 \item \code{fold.enrichment}: \code{percent.observed} divided by \code{percent.background}
 \item \code{pvalue}: the hypergeometric enrichment p-value
-\item \code{motif.name}: the motif name
+\item \code{motif.name}: the motif name, or the motif ID if no name is stored
 \item \code{p.adjust}: the p-value adjusted for multiple testing
 }
 
