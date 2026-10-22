@@ -95,6 +95,19 @@ RunSVD.default <- function(
     )
   }
 
+  # A BPCells matrix is lazy: every product the SVD asks for reads it again
+  # through its pending transforms and subsets, and reading a subset of cells
+  # from a larger file is slow. Write it to a temporary file once, so each
+  # product reads one contiguous file. BPCells' compression only helps integer
+  # data, and TF-IDF values are not integers.
+  if (inherits(x = object, what = "IterableMatrix")) {
+    tmp.dir <- tempfile(pattern = "runsvd_")
+    on.exit(expr = unlink(x = tmp.dir, recursive = TRUE), add = TRUE)
+    object <- BPCells::write_matrix_dir(
+      mat = object, dir = tmp.dir, compress = FALSE
+    )
+  }
+
   opts <- list("tol" = tol)
   if (pca) {
     if (verbose) {

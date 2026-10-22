@@ -248,3 +248,28 @@ test_that("RunSVD with pca = FALSE returns the left singular vectors", {
   )
 })
 
+test_that("RunSVD on a BPCells matrix matches the same matrix in memory", {
+  skip_if_not_installed("BPCells")
+  set.seed(1)
+  counts <- Matrix::rsparsematrix(
+    nrow = 200, ncol = 60, density = 0.1,
+    rand.x = function(n) rpois(n = n, lambda = 2) + 1
+  )
+  dimnames(counts) <- list(paste0("p", 1:200), paste0("c", 1:60))
+  d <- tempfile()
+  on.exit(expr = unlink(x = d, recursive = TRUE), add = TRUE)
+  BPCells::write_matrix_dir(mat = counts, dir = d)
+  # a lazy subset of cells from a larger file, the case the temporary file is
+  # written for
+  keep <- seq(from = 1, to = 60, by = 2)
+  disk <- BPCells::open_matrix_dir(dir = d)[, keep]
+  before <- list.files(path = tempdir(), pattern = "^runsvd_")
+  ref <- RunSVD(counts[, keep], n = 5, verbose = FALSE)
+  res <- RunSVD(disk, n = 5, verbose = FALSE)
+  expect_equal(Stdev(object = res), Stdev(object = ref), tolerance = 1e-5)
+  cors <- abs(diag(cor(Embeddings(object = res), Embeddings(object = ref))))
+  expect_true(all(cors > 0.999))
+  expect_equal(rownames(Embeddings(object = res)), colnames(counts)[keep])
+  # the temporary file is removed on exit
+  expect_equal(list.files(path = tempdir(), pattern = "^runsvd_"), before)
+})
