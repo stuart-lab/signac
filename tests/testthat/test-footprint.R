@@ -63,51 +63,17 @@ test_that("Footprint works end-to-end", {
 # InsertionBias / expected insertions -------------------------------------------
 
 # InsertionBias requires every one of the 4096 hexamers to be observed among the
-# Tn5 insertions in the region, which the 200 bundled fragments cannot satisfy.
-# Build a fragment file containing the bundled fragments plus one extra fragment
-# per hexamer, placed so that its start insertion (bases raw - 2 to raw + 3)
-# covers the first occurrence of that hexamer in chr1:1-1000000 of the bundled
-# FASTA (every hexamer occurs within the first 1 Mb).
-MakeHexamerFragments <- function(genome, cells) {
-  chr.seq <- as.character(
-    x = Biostrings::getSeq(genome, GRanges("chr1:1-1000000"))[[1]]
-  )
-  n <- nchar(x = chr.seq)
-  hex <- toupper(x = substring(text = chr.seq, first = 1:(n - 5), last = 6:n))
-  pos <- which(!duplicated(x = hex) & !grepl(pattern = "[^ACGT]", x = hex))
-  hex.frags <- data.frame(
-    chr = "chr1",
-    start = pos + 2L,
-    end = pos + 102L,
-    cell = rep_len(x = cells, length.out = length(x = pos)),
-    count = 1L
-  )
-  bundled <- utils::read.table(
-    file = system.file("extdata", "fragments.tsv.gz", package = "Signac"),
-    sep = "\t", comment.char = "#", col.names = colnames(x = hex.frags)
-  )
-  frags <- rbind(bundled, hex.frags)
-  frags <- frags[order(frags$chr, frags$start, frags$end), ]
-  tsv <- tempfile(fileext = ".tsv")
-  utils::write.table(
-    x = frags, file = tsv, sep = "\t", quote = FALSE,
-    row.names = FALSE, col.names = FALSE
-  )
-  gz <- Rsamtools::bgzip(file = tsv, dest = paste0(tsv, ".gz"))
-  Rsamtools::indexTabix(file = gz, format = "bed")
-  unlink(x = tsv)
-  return(list(path = gz, n.hexamers = length(x = pos)))
-}
+# Tn5 insertions in the region. fragments_hexamer.tsv.gz holds the bundled
+# fragments plus one fragment per hexamer; see data-raw/hexamer_fragments.R.
+hexfrag.path <- "../testdata/fragments_hexamer.tsv.gz"
 
 test_that("InsertionBias and Footprint(compute.expected) work with a FaFile", {
   skip_if_not_installed("Biostrings")
   skip_if_not_installed("motifmatchr")
-  hexfrag <- MakeHexamerFragments(genome = genome, cells = cells)
-  expect_equal(hexfrag$n.hexamers, 4096)
   obj <- atac_small
   Fragments(obj) <- NULL
   Fragments(obj) <- CreateFragmentObject(
-    path = hexfrag$path, cells = cells, verbose = FALSE, tolerance = 0.5
+    path = hexfrag.path, cells = cells, verbose = FALSE, tolerance = 0.5
   )
 
   # InsertionBias on a FaFile previously failed in getSeq(genome, "chr1")

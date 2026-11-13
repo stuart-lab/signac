@@ -125,10 +125,7 @@ RegionMatrix.default <- function(
   }
 
   # get center of region. Each window spans upstream + downstream + 1 bases
-  # around the center, oriented 5' to 3' on the region strand. The window
-  # start is kept as a plain vector rather than a trimmed range, so that a
-  # window overlapping the start (or end) of a sequence keeps its full width
-  # and its column alignment
+  # around the center, oriented 5' to 3' on the region strand
   ncol.mat <- upstream + downstream + 1
   regions <- resize(x = regions, width = 1, fix = "center")
   on.minus <- as.vector(x = strand(x = regions) == "-")
@@ -173,12 +170,7 @@ RegionMatrix.default <- function(
 
     if (length(x = regions.use) > 0) {
       start.use <- win.start[orig.idx]
-      # query the file using its own sequence names. Insertions are at base
-      # raw + 1 for both fragment ends, so a fragment whose end insertion is on
-      # the first base of the window ends one base before the window. Widen
-      # the query by one base on the left so that tabix returns it; insertions
-      # outside the window are removed below
-      # (the window may run past a known sequence end, which tabix tolerates)
+      # query the file using its own sequence names
       query <- regions.use
       suppressWarnings(expr = ranges(x = query) <- IRanges(
         start = pmax(start.use - 1, 1),

@@ -1258,7 +1258,7 @@ test_that("merging objects with distinct cells from one fragment file works", {
   expect_setequal(Cells(Fragments(merged)[[1]]), colnames(merged))
 })
 
-# Review fixes: merge, subset, GetAssayData, constructors -------------------
+# merge, subset, GetAssayData, constructors -------------------
 
 # Helper: two GRangesAssays with identical cell names, each linked to its own
 # copy of the fragment file

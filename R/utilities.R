@@ -70,8 +70,6 @@ AddChromatinModule <- function(
   )
 
   # add module scores to metadata
-  # the chromVAR assay stores a sparse matrix, which cannot be coerced
-  # directly to a data.frame
   chromvar.data <- as.matrix(x = LayerData(object = cv, layer = "data"))
   object <- AddMetaData(
     object = object,
@@ -1303,7 +1301,6 @@ FindRegion <- function(
   return(region)
 }
 
-# GetReadsInRegion
 # Map sequence names between the object and a fragment file
 #
 # A Fragment2 object can store a `seqlevels` mapping when its file names
@@ -1348,7 +1345,8 @@ SeqnamesInFile <- function(region, seqmap, tabix.file) {
   return(used[in.file])
 }
 
-#
+# GetReadsInRegion
+# 
 # Extract reads for each cell within a given genomic region or set of regions
 #
 # @param cellmap A mapping of cell names in the fragment file to cell names in

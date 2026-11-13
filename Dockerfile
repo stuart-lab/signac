@@ -1,5 +1,5 @@
 FROM rocker/r-ver:4.5
-MAINTAINER Tim Stuart <stuartt@a-star.edu.sg>
+LABEL org.opencontainers.image.authors="Tim Stuart <stuartt@a-star.edu.sg>"
 
 ARG bioc_ver=3.22
 
