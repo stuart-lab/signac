@@ -24,15 +24,18 @@ Depends:
     R (>= 4.5.0),
     methods
 License: MIT + file LICENSE
-SystemRequirements: Python (>= 3.10) and the Python package alphagenome
-    (>= 0.9.0; optional, only for AlphaGenome Atlas API queries)
+SystemRequirements: fragtk (>= 1.7.0; https://crates.io/crates/fragtk),
+    used by default in FeatureMatrix() and GeneActivity() and required by
+    ATACqc(); MACS3, required by CallPeaks(); zlib; Python (>= 3.10) and the
+    Python package alphagenome (>= 0.9.0; optional, only for AlphaGenome
+    Atlas API queries)
 Encoding: UTF-8
 LazyData: true
 URL: https://github.com/stuart-lab/signac, https://stuartlab.org/signac
 BugReports: https://github.com/stuart-lab/signac/issues
 LinkingTo: Rcpp
 Imports: 
-    GenomeInfoDb (>= 1.29.3),
+    GenomeInfoDb (>= 1.46.0),
     GenomicRanges,
     IRanges,
     Matrix,
@@ -43,12 +46,13 @@ Imports:
     dplyr (>= 1.0.0),
     future,
     future.apply,
-    ggplot2 (>= 3.5.0),
+    ggplot2 (>= 4.0.0),
     rlang,
     pbapply,
     tidyr,
     patchwork,
     stats,
+    tools,
     utils,
     BiocGenerics,
     stringi,
@@ -91,7 +95,6 @@ Collate:
     'seqinfo-methods.R'
     'utilities.R'
     'visualization.R'
-    'zzz.R'
 Suggests: 
     Seurat (>= 5.0.2),
     ggforce,
@@ -103,15 +106,12 @@ Suggests:
     TFBSTools,
     motifmatchr,
     BSgenome,
-    shiny,
-    miniUI,
     rtracklayer,
     biovizBase,
     Biostrings,
     lsa,
     MASS,
     BPCells,
-    wrswoR,
     scattermore,
     fields,
     fgsea,

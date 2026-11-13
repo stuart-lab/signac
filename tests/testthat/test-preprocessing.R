@@ -221,13 +221,34 @@ test_that("FRiP with custom col.name", {
   expect_true("myFRiP" %in% colnames(res[[]]))
 })
 
-test_that("FRiP with missing column produces NA values", {
-  # Missing column results in NA FRiP values (not an error)
-  res <- FRiP(
-    object = atac_small, assay = "peaks", total.fragments = "nonexistent"
+test_that("FRiP errors when the total.fragments column is missing", {
+  expect_error(
+    FRiP(
+      object = atac_small, assay = "peaks", total.fragments = "nonexistent",
+      verbose = FALSE
+    ),
+    regexp = "not found in the object metadata"
   )
-  expect_s4_class(res, "Seurat")
-  expect_true(all(is.na(res$FRiP)))
+})
+
+test_that("FRiP uses every counts layer of a split assay", {
+  obj <- atac_small
+  obj$total <- obj$nCount_peaks * 2
+  expected <- FRiP(
+    object = obj, assay = "peaks", total.fragments = "total", verbose = FALSE
+  )$FRiP
+  obj[["peaks"]] <- split(
+    x = obj[["peaks"]], f = rep(x = c("a", "b"), times = ncol(x = obj) / 2)
+  )
+  expect_length(object = Layers(object = obj[["peaks"]], search = "counts"), n = 2)
+  res <- FRiP(
+    object = obj, assay = "peaks", total.fragments = "total", verbose = FALSE
+  )
+  # identical to the unsplit result: counts from both layers are used and
+  # matched to cells by name (the layers are not in metadata cell order)
+  expect_equal(object = res$FRiP, expected = expected)
+  frip <- res$FRiP[!is.nan(x = res$FRiP)]
+  expect_true(all(abs(frip - 0.5) < 1e-8))
 })
 
 # PearsonResidualVar -----------------------------------------------------------
@@ -341,8 +362,16 @@ test_that("RunTFIDF errors on bad IDF vector", {
     RunTFIDF(m_sparse, idf = "wrong", verbose = FALSE), regexp = "numeric"
   )
   expect_error(
-    RunTFIDF(m_sparse, idf = c(0, rep(1, 9)), verbose = FALSE),
-    regexp = "cannot be zero"
+    RunTFIDF(m_sparse, idf = rep(0, 10), verbose = FALSE),
+    regexp = "cannot all be zero"
+  )
+  expect_error(
+    RunTFIDF(m_sparse, idf = c(-1, rep(1, 9)), verbose = FALSE),
+    regexp = "non-negative"
+  )
+  expect_error(
+    RunTFIDF(m_sparse, idf = c(NA, rep(1, 9)), verbose = FALSE),
+    regexp = "finite"
   )
   expect_error(
     RunTFIDF(m_sparse, idf = c(1, 2), verbose = FALSE), regexp = "Length"
@@ -599,5 +628,163 @@ test_that("FindTopFeatures handles layers with different features", {
   expect_equal(
     object = unname(obj = meta[[count.col]]),
     expected = unname(obj = expected[rownames(x = meta)])
+  )
+})
+
+# Regression tests -------------------------------------------------------------
+
+test_that("BinarizeCounts keeps explicitly stored zeros as zero", {
+  m <- sparseMatrix(
+    i = c(1, 2, 3), j = c(1, 2, 3), x = c(0, 3, 1), dims = c(3, 3)
+  )
+  # the explicit zero is stored in the x slot
+  expect_equal(object = m@x, expected = c(0, 3, 1))
+  res <- BinarizeCounts(object = m)
+  expect_equal(
+    object = as.matrix(x = res),
+    expected = diag(x = c(0, 1, 1))
+  )
+  # the stored zero is dropped rather than set to 1
+  expect_equal(object = res@x, expected = c(1, 1))
+})
+
+test_that("BinarizeCounts handles pattern and logical sparse matrices", {
+  m <- sparseMatrix(
+    i = c(1, 2, 3), j = c(1, 2, 3), x = c(0, 3, 1), dims = c(3, 3)
+  )
+  expected <- diag(x = c(0, 1, 1))
+  lg <- m > 0
+  expect_s4_class(object = lg, class = "lgCMatrix")
+  res.l <- BinarizeCounts(object = lg)
+  expect_s4_class(object = res.l, class = "dgCMatrix")
+  expect_equal(object = as.matrix(x = res.l), expected = expected)
+  ng <- as(object = drop0(x = m), Class = "nMatrix")
+  expect_s4_class(object = ng, class = "ngCMatrix")
+  res.n <- BinarizeCounts(object = ng)
+  expect_s4_class(object = res.n, class = "dgCMatrix")
+  expect_equal(object = as.matrix(x = res.n), expected = expected)
+})
+
+test_that("BinarizeCounts on dense matrix sets all non-zero values to 1", {
+  m <- matrix(data = c(0, 0.5, 1, 3), nrow = 2)
+  expect_equal(
+    object = BinarizeCounts(object = m),
+    expected = matrix(data = c(0, 1, 1, 1), nrow = 2)
+  )
+})
+
+test_that("BinarizeCounts works on a BPCells IterableMatrix", {
+  skip_if_not_installed("BPCells")
+  m <- LayerData(object = atac_small[["peaks"]], layer = "counts")
+  bp <- as(object = m, Class = "IterableMatrix")
+  res <- BinarizeCounts(object = bp)
+  expect_true(inherits(x = res, what = "IterableMatrix"))
+  expect_equal(
+    object = as.matrix(x = as(object = res, Class = "dgCMatrix")),
+    expected = as.matrix(x = (m > 0) * 1),
+    ignore_attr = TRUE
+  )
+})
+
+test_that("RunTFIDF with computed IDF reproduces default for all methods", {
+  m <- LayerData(object = atac_small[["peaks"]], layer = "counts")
+  # include a feature with no counts, whose IDF is computed as zero
+  m[1, ] <- 0
+  rs <- Matrix::rowSums(x = m)
+  idf <- numeric(length = length(x = rs))
+  idf[rs > 0] <- ncol(x = m) / rs[rs > 0]
+  for (method in 1:4) {
+    default <- suppressWarnings(
+      RunTFIDF(object = m, method = method, verbose = FALSE)
+    )
+    supplied <- suppressWarnings(
+      RunTFIDF(object = m, method = method, idf = idf, verbose = FALSE)
+    )
+    expect_equal(
+      object = as.matrix(x = supplied),
+      expected = as.matrix(x = default),
+      info = paste("method", method)
+    )
+  }
+})
+
+test_that("RunTFIDF accepts an integer IDF vector", {
+  m <- LayerData(object = atac_small[["peaks"]], layer = "counts")
+  idf.int <- rep(2L, nrow(x = m))
+  res.int <- suppressWarnings(
+    RunTFIDF(object = m, method = 2, idf = idf.int, verbose = FALSE)
+  )
+  res.dbl <- suppressWarnings(
+    RunTFIDF(object = m, method = 2, idf = as.numeric(idf.int), verbose = FALSE)
+  )
+  expect_equal(object = res.int, expected = res.dbl)
+})
+
+test_that("FindTopFeatures with min.cutoff = NA keeps variable features", {
+  # explicitly set variable features are left untouched
+  assay <- atac_small[["peaks"]]
+  vf <- rownames(x = assay)[1:5]
+  VariableFeatures(object = assay) <- vf
+  res <- FindTopFeatures(object = assay, min.cutoff = NA, verbose = FALSE)
+  expect_identical(object = VariableFeatures(object = res), expected = vf)
+  meta <- res[[]]
+  expect_true(all(c("var.features", "var.features.rank") %in% colnames(meta)))
+  expect_equal(
+    object = unname(obj = meta$vf_topfeatures_counts_count),
+    expected = unname(obj = Matrix::rowSums(
+      x = LayerData(object = assay, layer = "counts")
+    ))
+  )
+  expect_true("vf_topfeatures_counts_percentile" %in% colnames(meta))
+
+  # an assay with no variable features does not gain any
+  res.seurat <- FindTopFeatures(
+    object = atac_small, min.cutoff = NA, verbose = FALSE
+  )
+  expect_length(object = VariableFeatures(object = res.seurat), n = 0)
+  expect_true(
+    "vf_topfeatures_counts_count" %in% colnames(res.seurat[["peaks"]][[]])
+  )
+
+  # variable features derived from another method's metadata are preserved
+  other <- FindTopFeatures(
+    object = atac_small, min.cutoff = "q50", key = "other", verbose = FALSE
+  )
+  vf.other <- VariableFeatures(object = other)
+  expect_gt(length(x = vf.other), 0)
+  res.other <- FindTopFeatures(object = other, min.cutoff = NA, verbose = FALSE)
+  expect_identical(
+    object = VariableFeatures(object = res.other), expected = vf.other
+  )
+})
+
+test_that("FitMeanVar works on atac_small with the default loess.span", {
+  expect_message(
+    res <- suppressWarnings(FitMeanVar(object = atac_small)),
+    regexp = "Increasing loess.span"
+  )
+  expect_s4_class(object = res, class = "Seurat")
+  vf <- VariableFeatures(object = res)
+  expect_gt(length(x = vf), 0)
+  meta <- res[["peaks"]][[]]
+  expect_false(anyNA(x = meta$vf_dsLoess_counts_log.variance.expected))
+})
+
+test_that("FitMeanVar.Seurat forwards the key argument", {
+  res <- suppressWarnings(FitMeanVar(
+    object = atac_small, key = "mykey", nfeatures = 20, verbose = FALSE
+  ))
+  cols <- colnames(x = res[["peaks"]][[]])
+  expect_true("vf_mykey_counts_rank" %in% cols)
+  expect_false(any(grepl(pattern = "dsLoess", x = cols)))
+  expect_length(object = VariableFeatures(object = res), n = 20)
+})
+
+test_that("FitMeanVar gives a clear error when the fit is impossible", {
+  m <- sparseMatrix(i = 1:4, j = 1:4, x = 1, dims = c(4, 4))
+  rownames(m) <- paste0("p", 1:4)
+  expect_error(
+    FitMeanVar(object = m, min.cutoff = 0, verbose = FALSE),
+    regexp = "Too few features with distinct mean values"
   )
 })

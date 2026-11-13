@@ -183,10 +183,6 @@ reference:
     desc: "Datasets included in Signac"
   - contents:
     - has_concept("data")
-  
-  - title: "internal"
-  - contents:
-    - has_concept("internal")
 
 template:
   bootstrap: 5

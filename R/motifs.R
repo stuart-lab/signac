@@ -305,7 +305,8 @@ PadMissingFeatures <- function(motif.matrix, feature_order, missing.features) {
   rownames(x = replacement_matrix) <- missing.features
   colnames(x = replacement_matrix) <- colnames(x = motif.matrix)
   motif.matrix <- rbind(motif.matrix, replacement_matrix)
-  return(motif.matrix[feature_order, ])
+  # drop = FALSE keeps a matrix when there is a single motif column
+  return(motif.matrix[feature_order, , drop = FALSE])
 }
 
 #' @importFrom SeuratObject LayerData CreateAssayObject DefaultLayer as.sparse
@@ -395,7 +396,9 @@ RunChromVAR.GRangesAssay <- function(
   if (verbose) {
     message("Constructing chromVAR assay")
   }
-  obj <- CreateAssay5Object(data = chromvar.z)
+  # the assay stores a sparse matrix; convert explicitly so that
+  # CreateAssay5Object does not warn about coercing the dense deviation matrix
+  obj <- CreateAssay5Object(data = as.sparse(x = chromvar.z))
   return(obj)
 }
 
@@ -862,7 +865,7 @@ globalVariables(names = "pvalue", package = "Signac")
 #' characteristics of the query features. To match the sequence characteristics,
 #' these characteristics must be stored in the feature metadata for the assay.
 #' This can be added using the [RegionStats()] function. If `NULL`, use all
-#' features in the assay.
+#' features in the requested assay.
 #' @param verbose Display messages
 #' @param p.adjust.method Multiple testing correction method to be applied.
 #' Passed to [stats::p.adjust()].
@@ -878,7 +881,7 @@ globalVariables(names = "pvalue", package = "Signac")
 #'   motif
 #'   - `fold.enrichment`: `percent.observed` divided by `percent.background`
 #'   - `pvalue`: the hypergeometric enrichment p-value
-#'   - `motif.name`: the motif name
+#'   - `motif.name`: the motif name, or the motif ID if no name is stored
 #'   - `p.adjust`: the p-value adjusted for multiple testing
 #'
 #'  Rows are ordered by increasing `pvalue`, breaking ties by decreasing
@@ -908,10 +911,11 @@ FindMotifs <- function(
   ...
 ) {
   assay <- assay %||% DefaultAssay(object = object)
-  background <- background %||% rownames(x = object)
   if (!inherits(x = object[[assay]], what = "ChromatinAssay5")) {
     stop("Cannot run FindMotifs on ", class(x = object[[assay]]))
   }
+  # use the features of the requested assay, not the default assay
+  background <- background %||% rownames(x = object[[assay]])
   motif.all <- GetMotifData(
     object = object, assay = assay, slot = "data"
   )
@@ -1023,6 +1027,21 @@ FindMotifs <- function(
     k = length(x = features),
     lower.tail = FALSE
   )
+  # look up each motif's name, falling back to the motif ID when the Motif
+  # object has no name stored for it (e.g. motif.names is empty)
+  motif.ids <- names(x = query.counts)
+  name.idx <- match(x = motif.ids, table = names(x = motif.names))
+  motif.name.use <- vapply(
+    X = seq_along(along.with = motif.ids),
+    FUN = function(i) {
+      nm <- if (is.na(x = name.idx[[i]])) NULL else motif.names[[name.idx[[i]]]]
+      if (length(x = nm) == 0 || is.na(x = nm[[1]])) {
+        return(motif.ids[[i]])
+      }
+      return(as.character(x = nm[[1]]))
+    },
+    FUN.VALUE = character(length = 1L)
+  )
   results <- data.frame(
     motif = names(x = query.counts),
     observed = query.counts,
@@ -1031,9 +1050,7 @@ FindMotifs <- function(
     percent.background = percent.background,
     fold.enrichment = fold.enrichment,
     pvalue = p.list,
-    motif.name = as.vector(
-      x = unlist(x = motif.names[names(x = query.counts)])
-    ),
+    motif.name = motif.name.use,
     p.adjust = p.adjust(p = p.list, method = p.adjust.method),
     stringsAsFactors = FALSE
   )

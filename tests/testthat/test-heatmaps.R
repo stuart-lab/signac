@@ -109,8 +109,8 @@ test_that("RegionMatrix errors when no fragments", {
 test_that("RegionMatrix errors on Assay5 (non ChromatinAssay5)", {
   obj <- atac_small
   obj[["normal"]] <- SeuratObject::CreateAssay5Object(
-    counts = matrix(0, 3, ncol(atac_small),
-      dimnames = list(c("a", "b", "c"), colnames(atac_small)))
+    counts = as(matrix(0, 3, ncol(atac_small),
+      dimnames = list(c("a", "b", "c"), colnames(atac_small))), "CsparseMatrix")
   )
   expect_error(
     RegionMatrix(
@@ -326,4 +326,42 @@ test_that("RegionMatrix gives an all-zero numeric matrix for a group with no ins
   )
   expect_s4_class(rm$matrix$a, "dgCMatrix")
   expect_equal(sum(rm$matrix$a), 0)
+})
+
+test_that("RegionMatrix counts an end insertion on the first base of the window", {
+  # insertions are at base raw + 1, so this fragment has insertions at bases
+  # 3001 and 4000. The fragment itself ends one base before the window, which
+  # for a region at 5000 with 1000 bp either side starts at 4000
+  frags <- make_indexed_fragments(starts = 3000, ends = 3999)
+  plus <- region_matrix(frags, "+")
+  minus <- region_matrix(frags, "-")
+  expect_equal(sum(plus), 1)
+  expect_equal(plus[1, 1], 1)
+  expect_equal(sum(minus), 1)
+  # on the minus strand the first base of the window is the last column
+  expect_equal(minus[1, ncol(minus)], 1)
+})
+
+test_that("RegionMatrix keeps column alignment for windows at the contig start", {
+  # insertions at bases 1, 51, 100 and 301
+  frags <- make_indexed_fragments(starts = c(0, 99), ends = c(50, 300))
+  for (s in c("+", "-")) {
+    region <- GRanges("chr1", IRanges(start = 100, width = 1), strand = s)
+    m <- RegionMatrix(
+      object = frags, regions = region, group.by = c(cell1 = "a"),
+      upstream = 200, downstream = 150, verbose = FALSE
+    )$matrix$a
+    expect_equal(dim(m), c(1, 351))
+    ins <- c(1, 51, 100, 301)
+    # + strand: column 1 is base 100 - 200 = -100
+    # - strand: column 1 is base 100 + 200 = 300, running 3' to 5'
+    if (s == "+") {
+      col <- ins - (100 - 200) + 1
+    } else {
+      col <- (100 + 200) - ins + 1
+    }
+    col <- col[col >= 1 & col <= 351]
+    expected <- tabulate(col, nbins = 351)
+    expect_equal(as.vector(m[1, ]), expected)
+  }
 })

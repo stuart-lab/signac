@@ -52,7 +52,7 @@ PeakPlot(atac_small, region = "chr1:710000-715000")
 PeakPlot(atac_small, region = "chr1:710000-715000", color = "red")
 
 # color by a variable in the feature metadata
-PeakPlot(atac_small, region = "chr1:710000-715000", group.by = "count")
+PeakPlot(atac_small, region = "chr1:710000-715000", group.by = "GC.percent")
 }
 }
 \concept{visualization}

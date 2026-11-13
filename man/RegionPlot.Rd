@@ -11,7 +11,7 @@ RegionPlot(
   normalize = TRUE,
   upstream = NULL,
   downstream = NULL,
-  window = (upstream + downstream)/500,
+  window = max(1L, round(x = (upstream + downstream)/500)),
   nrow = NULL
 )
 }
@@ -37,16 +37,17 @@ character vector. If NULL, the group order will not be changed.}
 
 \item{normalize}{Normalize by number of cells in each group}
 
-\item{upstream}{Number of bases to include upstream of region. If NULL, use
-all bases that were included in the \code{RegionMatrix} function call. Note
-that this value cannot be larger than the value for \code{upstream} given in
-the original \code{RegionMatrix} function call. If NULL, use parameters that
-were given in the \code{RegionMatrix} function call}
+\item{upstream}{Number of bases to include upstream of region. If NULL
+(default), use all bases that were included in the \code{RegionMatrix} function
+call (when several matrices are supplied, the smallest stored value). This
+value cannot be larger than the value for \code{upstream} given in the original
+\code{RegionMatrix} function call; an error is raised if it is.}
 
 \item{downstream}{Number of bases to include downstream of region. See
 documentation for \code{upstream}}
 
-\item{window}{Smoothing window to apply}
+\item{window}{Smoothing window to apply (number of bases summed into each
+bin). Defaults to \code{(upstream + downstream) / 500}, rounded and at least 1.}
 
 \item{nrow}{Number of rows to use when creating plot. If NULL, chosen
 automatically by ggplot2}

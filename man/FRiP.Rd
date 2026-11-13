@@ -13,7 +13,9 @@ FRiP(object, assay, total.fragments, col.name = "FRiP", verbose = TRUE)
 
 \item{total.fragments}{Name of a metadata column containing the total number
 of sequenced fragments for each cell. This can be computed using the
-\code{\link[=CountFragments]{CountFragments()}} function.}
+\code{\link[=CountFragments]{CountFragments()}} function. An error is raised if the column is not
+present. If the assay contains multiple counts layers (for example after
+splitting the assay), the in-peak counts are summed over all counts layers.}
 
 \item{col.name}{Name of column in metadata to store the FRiP information.}
 
@@ -26,6 +28,11 @@ Returns a \code{\link[SeuratObject:Seurat]{SeuratObject::Seurat()}} object
 Calculate fraction of reads in peaks per cell
 }
 \examples{
+# count the total fragments for each cell and store them in the metadata
+fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+total <- CountFragments(fragments = fpath, verbose = FALSE)
+rownames(x = total) <- total$CB
+atac_small$fragments <- total[colnames(x = atac_small), "frequency_count"]
 FRiP(object = atac_small, assay = "peaks", total.fragments = "fragments")
 }
 \concept{qc}

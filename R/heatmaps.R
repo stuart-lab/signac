@@ -98,8 +98,10 @@ RegionMatrix.ChromatinAssay5 <- function(
 #' @concept heatmap
 #' @rdname RegionMatrix
 #' @importFrom GenomicRanges resize strand
-#' @importFrom Rsamtools TabixFile scanTabix seqnamesTabix
-#' @importFrom Seqinfo seqnames
+#' @importFrom IRanges IRanges ranges<-
+#' @importFrom BiocGenerics start
+#' @importFrom Rsamtools TabixFile scanTabix
+#' @importFrom Seqinfo seqnames seqlevels seqlevels<-
 #' @importFrom fastmatch fmatch
 #' @importFrom Matrix sparseMatrix
 RegionMatrix.default <- function(
@@ -122,19 +124,19 @@ RegionMatrix.default <- function(
     stop("Must supply a list of Fragment objects")
   }
 
-  # get center of region and extend
+  # get center of region. Each window spans upstream + downstream + 1 bases
+  # around the center, oriented 5' to 3' on the region strand
+  ncol.mat <- upstream + downstream + 1
   regions <- resize(x = regions, width = 1, fix = "center")
-  regions <- suppressWarnings(expr = Extend(
-    x = regions,
-    upstream = upstream,
-    downstream = downstream,
-    from.midpoint = TRUE
-  ))
+  on.minus <- as.vector(x = strand(x = regions) == "-")
+  win.start <- start(x = regions) - ifelse(
+    test = on.minus, yes = downstream, no = upstream
+  )
+  win.end <- win.start + ncol.mat - 1
 
   # each group of cells gets a region x position matrix. Insertions are
   # collected as (row, column, group) triplets across all fragment files and
   # summed into sparse matrices at the end
-  ncol.mat <- upstream + downstream + 1
   unique.groups <- as.character(x = unique(x = group.by))
   unique.groups <- unique.groups[!is.na(x = unique.groups)]
   triplets <- list()
@@ -144,6 +146,7 @@ RegionMatrix.default <- function(
     fragfile <- GetFragmentData(object = object[[i]], slot = "file.path")
     fragindex <- GetFragmentData(object = object[[i]], slot = "file.index")
     cellnames <- GetFragmentData(object = object[[i]], slot = "cells")
+    seqmap <- GetFragmentData(object = object[[i]], slot = "seqlevels")
     tabix.file <- TabixFile(file = fragfile, index = fragindex)
     open(con = tabix.file)
 
@@ -151,7 +154,7 @@ RegionMatrix.default <- function(
     # scanTabix aborts. orig.idx maps back to the input regions so that each
     # matrix row still corresponds to the region supplied by the caller
     in.file <- as.character(x = seqnames(x = regions)) %in%
-      seqnamesTabix(file = tabix.file)
+      SeqnamesInFile(region = regions, seqmap = seqmap, tabix.file = tabix.file)
     regions.use <- regions[in.file]
     orig.idx <- which(x = in.file)
     n.dropped <- sum(!in.file)
@@ -166,7 +169,17 @@ RegionMatrix.default <- function(
     }
 
     if (length(x = regions.use) > 0) {
-      frags <- scanTabix(file = tabix.file, param = regions.use)
+      start.use <- win.start[orig.idx]
+      # query the file using its own sequence names
+      query <- regions.use
+      suppressWarnings(expr = ranges(x = query) <- IRanges(
+        start = pmax(start.use - 1, 1),
+        end = win.end[orig.idx]
+      ))
+      seqlevels(x = query) <- MapSeqnames(
+        x = seqlevels(x = query), seqmap = seqmap, to = "file"
+      )
+      frags <- scanTabix(file = tabix.file, param = query)
       res <- TabixOutputToDataFrame(
         reads = frags, record.ident = TRUE
       )
@@ -180,14 +193,12 @@ RegionMatrix.default <- function(
         groups <- groups[keep]
 
         # insertion base is raw + 1 (see GetHexSequence); column 1 of the
-        # + strand window is start(region), so column = raw + 1 - start + 1
-        offset <- start(x = regions.use)[res$ident] - 2
+        # + strand window is the window start, so
+        # column = raw + 1 - start + 1
+        offset <- start.use[res$ident] - 2
         cols <- c(res$start - offset, res$end - offset)
-        # reverse for minus strand: column k is end(region) - k + 1
-        minus <- rep(
-          x = as.vector(x = strand(x = regions.use) == "-")[res$ident],
-          times = 2
-        )
+        # reverse for minus strand: column k is the window end - k + 1
+        minus <- rep(x = on.minus[orig.idx][res$ident], times = 2)
         cols[minus] <- ncol.mat - cols[minus] + 1
 
         # each fragment contributes two insertions. An insertion outside the

@@ -22,7 +22,9 @@ If NULL, use the cells stored in the Fragment object.}
 TRUE. For example, \code{tolerance = 0.01} will return TRUE when 99\% of cells
 have observed fragments in the file. This can be useful if there are cells
 present that have much fewer total counts, and would require extensive
-searching before a fragment from those cells are found.}
+searching before a fragment from those cells are found. The fraction is
+computed over the unique cell barcodes, and at least one cell must always
+be found.}
 
 \item{max.lines}{Maximum number of lines to read in without finding the
 required number of cells before returning FALSE. Setting this value avoids

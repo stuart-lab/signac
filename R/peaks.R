@@ -63,7 +63,10 @@ CombinePeaks <- function(grlist) {
 #' each group of cells. Note that to call peaks using a subset of cells, we
 #' write the cell barcodes into `.txt` file/s that are stored in the temp
 #' directory ([base::tempdir()]) by default and removed upon completion (if
-#' `cleanup=TRUE`). If `NULL`, peaks are called using all cells.
+#' `cleanup=TRUE`). If `NULL`, peaks are called using all cells. Peaks are
+#' not called for a group of cells with fewer than 5 cells present in a
+#' fragment file; such groups are skipped with a warning, and an error is
+#' raised only if no peaks are called for any group.
 #' @param idents List of identities to include if grouping cells (only valid if
 #' also setting the `group.by` parameter). If `NULL`, peaks will be called
 #' for all cell identities.
@@ -233,6 +236,9 @@ CallPeaks.Seurat <- function(
       cleanup = cleanup,
       verbose = verbose
     )
+    if (!is.null(x = cells) && length(x = peakcalls) == 0) {
+      stop("No peaks were called for the requested cells")
+    }
   }
   return(peakcalls)
 }
@@ -240,6 +246,7 @@ CallPeaks.Seurat <- function(
 #' @method CallPeaks ChromatinAssay5
 #' @rdname CallPeaks
 #' @concept quantification
+#' @importFrom GenomicRanges GRanges
 #' @export
 CallPeaks.ChromatinAssay5 <- function(
   object,
@@ -306,7 +313,16 @@ CallPeaks.ChromatinAssay5 <- function(
       pk.all[[length(x = pk.all) + 1]] <- gr
     }
     if (length(x = pk.all) == 0) {
-      stop("No peaks were called for any of the fragment files")
+      # cells were supplied (for example one group of cells when using
+      # group.by), and none of the fragment files yielded peaks for them.
+      # Return an empty result so that the caller can skip this set of cells
+      # rather than aborting the whole run.
+      warning(
+        "No peaks were called for the requested cells in any of the ",
+        "fragment files (name: ", name, ")",
+        call. = FALSE
+      )
+      return(GRanges())
     }
 
     # combine output
@@ -360,10 +376,14 @@ CallPeaks.Fragment2 <- function(
       gr <- GRanges()
       return(gr)
     }
-    barcodes <- paste0(
-      outdir, .Platform$file.sep, paste0(name, "_barcodes.txt")
+    # sanitise the name in the same way as CallPeaks.default does for the
+    # MACS output files, so that group labels containing spaces or path
+    # separators give a valid file name. The output directory is left as is.
+    bc.name <- gsub(pattern = " ", replacement = "_", x = name)
+    bc.name <- gsub(
+      pattern = .Platform$file.sep, replacement = "_", x = bc.name
     )
-    barcodes <- gsub(pattern = " ", replacement = "_", x = barcodes)
+    barcodes <- file.path(outdir, paste0(bc.name, "_barcodes.txt"))
     writeLines(text = cell_barcodes, con = barcodes)
   } else {
     barcodes <- NULL
@@ -449,7 +469,7 @@ CallPeaks.default <- function(
 
   # add cell barcode
   barcode_string <- ifelse(test = !is.null(x = barcodes),
-    yes = paste0(" --barcodes '", barcodes, "'"),
+    yes = paste0(" --barcodes ", shQuote(string = barcodes)),
     no = ""
   )
 
@@ -478,7 +498,7 @@ CallPeaks.default <- function(
     broad_string,
     " -f FRAG ",
     barcode_string,
-    " -n ", "'", as.character(x = name), "'",
+    " -n ", shQuote(string = as.character(x = name)),
     " --outdir ", shQuote(outdir),
     " ",
     additional.args

@@ -13,7 +13,6 @@ testcode/*
 Signac.Rcheck/*
 bldignore/*
 docs/*
-index.md
 vignette_data/*
 cran-comments.md
 vignettes/*_cache/*

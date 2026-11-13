@@ -77,11 +77,22 @@ AlleleFreq.default <- function(object, variants, ...) {
   rownames(x = numerator_counts) <- variants
 
   # Same idea for the denominator but use all counts at each position
-  denom_counts <- sapply(X = variant_df$position, FUN = function(x) {
-    idx <- which(meta_row_mat$position == x)
-    total_coverage <- colSums(x = object[idx, , drop = FALSE])
-    return(total_coverage)
-  })
+  # vapply + matrix keeps a cells x variants layout even for a single cell
+  # (sapply would simplify a one-cell result to a vector)
+  denom_counts <- vapply(
+    X = variant_df$position,
+    FUN = function(x) {
+      idx <- which(meta_row_mat$position == x)
+      total_coverage <- colSums(x = object[idx, , drop = FALSE])
+      return(as.numeric(x = total_coverage))
+    },
+    FUN.VALUE = numeric(length = ncol(x = object))
+  )
+  denom_counts <- matrix(
+    data = denom_counts,
+    nrow = ncol(x = object),
+    ncol = nrow(x = variant_df)
+  )
   denom_counts <- t(x = denom_counts)
   rownames(x = denom_counts) <- variant_df$variant
 
@@ -150,7 +161,8 @@ AlleleFreq.Seurat <- function(
 #'
 #' @param object A Seurat object
 #' @param assay Name of assay to use
-#' @param group.by Grouping variable for cells
+#' @param group.by Grouping variable for cells. If `NULL`, use the cell
+#' identities. Cells with a missing (`NA`) group are excluded.
 #'
 #' @importFrom SeuratObject Idents
 #' @importFrom Matrix rowMeans
@@ -176,12 +188,24 @@ ClusterClonotypes <- function(object, assay = NULL, group.by = NULL) {
   assay <- assay %||% DefaultAssay(object = object)
   mat <- LayerData(object = object, assay = assay, layer = "data")
   clonotypes <- as.character(x = unique(x = object$allele_ident_stash_clon))
-  matty <- sapply(
+  # cells without a group (NA) are not a clonotype
+  clonotypes <- clonotypes[!is.na(x = clonotypes)]
+  # drop = FALSE keeps a single-cell clonotype as a one-column matrix, and
+  # vapply + matrix guarantees a features x clonotypes matrix
+  matty <- vapply(
     X = clonotypes,
     FUN = function(x) {
-      cells <- rownames(x = md[md$allele_ident_stash_clon == x, ])
-      return(rowMeans(x = sqrt(x = mat[, cells])))
-    }
+      cells <- rownames(x = md)[which(x = md$allele_ident_stash_clon == x)]
+      clone.mat <- sqrt(x = mat[, cells, drop = FALSE])
+      return(as.numeric(x = rowMeans(x = clone.mat)))
+    },
+    FUN.VALUE = numeric(length = nrow(x = mat))
+  )
+  matty <- matrix(
+    data = matty,
+    nrow = nrow(x = mat),
+    ncol = length(x = clonotypes),
+    dimnames = list(rownames(x = mat), clonotypes)
   )
   object$allele_ident_stash_clon <- NULL
   # cluster
@@ -719,15 +743,20 @@ ProcessLetter <- function(
   if (stabilize_variance) {
     idx_mat <- which(cov < low_coverage_threshold, arr.ind = TRUE)
     idx_mat_mean <- bulk[idx_mat[, 1]]
+    # build with explicit dims rather than padding with a (nrow, ncol) entry:
+    # a padding entry with x = 1 would zero (or, if that entry is also low
+    # coverage, negate) the last variant's value in the last cell
     ones <- 1 - sparseMatrix(
-      i = c(idx_mat[, 1], dim(x = mat)[1]),
-      j = c(idx_mat[, 2], dim(x = mat)[2]),
-      x = 1
+      i = idx_mat[, 1],
+      j = idx_mat[, 2],
+      x = rep(x = 1, times = nrow(x = idx_mat)),
+      dims = dim(x = mat)
     )
     means_mat <- sparseMatrix(
-      i = c(idx_mat[, 1], dim(x = mat)[1]),
-      j = c(idx_mat[, 2], dim(x = mat)[2]),
-      x = c(idx_mat_mean, 0)
+      i = idx_mat[, 1],
+      j = idx_mat[, 2],
+      x = as.numeric(x = idx_mat_mean),
+      dims = dim(x = mat)
     )
     mmat2 <- mat * ones + means_mat
     variance <- SparseRowVar(x = mmat2)

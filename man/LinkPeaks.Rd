@@ -113,14 +113,14 @@ every transcript in the annotation, so a peak is a candidate for a gene if it
 falls within \code{distance} of any of that gene's TSSs. By default, links are
 retained using the observed correlation coefficient only. If \code{zscore = TRUE},
 the function also computes an expected correlation coefficient for each peak
-following the method of Ma et al. (\href{https://pubmed.ncbi.nlm.nih.gov/33098772/}{doi: 10.1016/j.cell.2020.09.056})
+following the method of Ma et al. (\doi{10.1016/j.cell.2020.09.056})
 using background peaks matched on GC content, accessibility, and sequence
 length, and uses this background distribution to compute a z-score and
 p-value.
 
 Note that in Signac v2 the default \code{LinkPeaks} behavior has changed to skip
 computation of the z-scores. This change was made due to work by Leblanc &
-Lettre (\href{https://doi.org/10.1038/s41598-023-31040-w}{doi: 10.1038/s41598-023-31040-w})
+Lettre (\doi{10.1038/s41598-023-31040-w})
 showing that the z-score method is influenced by the cell type composition of
 the dataset, and can result in a higher false negative rate. If required,
 z-scores can still be computed by setting \code{zscore=TRUE}.

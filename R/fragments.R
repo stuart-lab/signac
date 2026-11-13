@@ -324,7 +324,9 @@ SplitFragments <- function(
 #' TRUE. For example, `tolerance = 0.01` will return TRUE when 99% of cells
 #' have observed fragments in the file. This can be useful if there are cells
 #' present that have much fewer total counts, and would require extensive
-#' searching before a fragment from those cells are found.
+#' searching before a fragment from those cells are found. The fraction is
+#' computed over the unique cell barcodes, and at least one cell must always
+#' be found.
 #' @param max.lines Maximum number of lines to read in without finding the
 #' required number of cells before returning FALSE. Setting this value avoids
 #' having to search the whole file if it becomes clear that the expected cells
@@ -346,6 +348,12 @@ ValidateCells <- function(
     warning("No cells stored in object")
     return(TRUE)
   }
+  # duplicated barcodes can only be found once
+  cells <- unique(x = as.character(x = cells))
+  if (length(x = cells) == 0) {
+    warning("No cells to validate")
+    return(TRUE)
+  }
   max.lines <- max.lines %||% 0
   filepath <- GetFragmentData(object = object, slot = "file.path")
   # if remote, return TRUE. This must be checked before normalizePath, which
@@ -354,7 +362,11 @@ ValidateCells <- function(
     return(TRUE)
   }
   filepath <- normalizePath(path = filepath, mustWork = TRUE)
-  find_n <- as.integer(x = length(x = cells) * (1 - tolerance))
+  # number of cells that must be seen. Always search for at least one cell, so
+  # that a small number of cells cannot pass trivially. Rounding first avoids
+  # floating point error pushing an exact count up to the next integer
+  find_n <- round(x = length(x = cells) * (1 - tolerance), digits = 8)
+  find_n <- as.integer(x = max(1, ceiling(x = find_n)))
   valid <- validateCells(
     fragments = filepath,
     cells = cells,

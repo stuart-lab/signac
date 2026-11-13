@@ -235,10 +235,10 @@ subset.obj <- atac_small[, atac_small$nCount_peaks > 10]
 
 ### Converting between `Assay` and `GRangesAssay` or `ChromatinAssay5`
 
-To convert from a `GRangesAssay` to a standard `Assay` use the `as()` function
+To convert from a `GRangesAssay` to a standard `Assay5` use the `as()` function
 
 ```{r}
-# convert a ChromatinAssay to an Assay
+# convert a GRangesAssay to an Assay5
 assay <- as(object = atac_small[["peaks"]], Class = "Assay5")
 assay
 ```
@@ -248,7 +248,7 @@ To convert from a standard `Assay` to a `GRangesAssay` we use the
 information to fill the additional slots in the `GRangesAssay` class.
 
 ```{r}
-# convert an Assay to a ChromatinAssay
+# convert an Assay5 to a GRangesAssay
 gr_assay <- as.GRangesAssay(assay)
 gr_assay
 ```

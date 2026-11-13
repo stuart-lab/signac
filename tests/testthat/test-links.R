@@ -47,6 +47,39 @@ test_that("ConnectionsToLinks with ccans assigns groups", {
   expect_true(all(!is.na(gi$group)))
 })
 
+test_that("ConnectionsToLinks assigns CCAN groups for factor peak columns", {
+  # factor levels deliberately ordered differently from ccans$Peak, so
+  # indexing the lookup by integer codes would give the wrong group
+  conns <- data.frame(
+    Peak1 = factor(
+      x = c("chr1:1-100", "chr1:200-300", "chr1:500-600"),
+      levels = c("chr1:500-600", "chr1:200-300", "chr1:1-100")
+    ),
+    Peak2 = factor(
+      x = c("chr1:150-200", "chr1:350-400", "chr1:700-800"),
+      levels = c("chr1:700-800", "chr1:350-400", "chr1:150-200")
+    ),
+    coaccess = c(0.1, 0.5, 0.3)
+  )
+  ccans <- data.frame(
+    Peak = c(
+      "chr1:1-100", "chr1:150-200", "chr1:200-300", "chr1:350-400",
+      "chr1:700-800"
+    ),
+    CCAN = c(1, 1, 2, 2, 3)
+  )
+  gi <- ConnectionsToLinks(conns = conns, ccans = ccans, threshold = 0)
+  # chr1:500-600 is not in a CCAN, so its group comes from Peak2
+  expect_equal(gi$group, c(1, 2, 3))
+
+  # factor CCAN labels are returned as labels, not integer codes
+  ccans$CCAN <- factor(
+    x = c("x", "x", "y", "y", "z"), levels = c("z", "y", "x")
+  )
+  gi <- ConnectionsToLinks(conns = conns, ccans = ccans, threshold = 0)
+  expect_equal(gi$group, c("x", "y", "z"))
+})
+
 test_that("ConnectionsToLinks with all NA coaccess returns empty", {
   conns <- data.frame(
     Peak1 = c("chr1:1-100", "chr1:200-300"),
@@ -150,7 +183,9 @@ test_that("GetLinkedGenes works on assay with links present", {
 })
 
 test_that("GetLinkedPeaks/Genes Assay5 method errors", {
-  a <- SeuratObject::CreateAssay5Object(counts = matrix(0, 2, 2))
+  a <- SeuratObject::CreateAssay5Object(
+    counts = as(matrix(0, 2, 2), "CsparseMatrix")
+  )
   rownames(a) <- c("a", "b")
   colnames(a) <- c("x", "y")
   expect_error(
@@ -168,8 +203,8 @@ test_that("GetLinkedPeaks/Genes Assay5 method errors", {
 test_that("LinkPeaks errors on non-GRangesAssay", {
   obj <- atac_small
   obj[["normal"]] <- SeuratObject::CreateAssay5Object(
-    counts = matrix(0, 3, ncol(atac_small),
-      dimnames = list(c("a", "b", "c"), colnames(atac_small)))
+    counts = as(matrix(0, 3, ncol(atac_small),
+      dimnames = list(c("a", "b", "c"), colnames(atac_small))), "CsparseMatrix")
   )
   expect_error(
     LinkPeaks(
@@ -560,6 +595,43 @@ test_that("LinkPeaks stores links with the expected metadata", {
   expect_true(all(abs(lnk$score) > 0.05))
   # gene1 was constructed to correlate with the first peak
   expect_true("chr1:10000-10500" %in% lnk$peak[lnk$gene == "gene1"])
+})
+
+test_that("LinkPeaks tests a gene with a single candidate peak", {
+  # geneA has exactly one peak within the distance threshold. Genes with one
+  # candidate peak were previously skipped without being tested
+  obj <- MakeLinkObject(
+    annotation = MakeExonAnnotation(
+      seqnames = "chr1", start = 10000, end = 10500,
+      tx_id = "ENST1", gene_id = "ENSG1", gene_name = "geneA"
+    ),
+    peaks = c("chr1:9000-9500", "chr2:10000-10500", "chr2:20000-20500"),
+    genes = "geneA"
+  )
+  cand <- Signac:::FindCandidateLinks(
+    object = obj, peak.assay = "peaks", expression.assay = "RNA",
+    min.cells = 0, verbose = FALSE
+  )
+  expect_equal(sum(cand$candidate.matrix[, "geneA"]), 1)
+
+  obj <- LinkPeaks(
+    object = obj, peak.assay = "peaks", expression.assay = "RNA",
+    min.cells = 0, verbose = FALSE
+  )
+  lnk <- Links(object = obj[["peaks"]])[["linkpeaks"]]
+  expect_equal(length(lnk), 1)
+  expect_equal(lnk$peak, "chr1:9000-9500")
+  expect_equal(lnk$gene, "geneA")
+  # the gene was constructed to correlate strongly with this peak
+  peak.counts <- SeuratObject::LayerData(obj[["peaks"]], layer = "counts")
+  rna.data <- SeuratObject::LayerData(obj[["RNA"]], layer = "data")
+  expect_equal(
+    lnk$score,
+    cor(as.numeric(peak.counts["chr1:9000-9500", ]),
+        as.numeric(rna.data["geneA", ])),
+    tolerance = 1e-6
+  )
+  expect_gt(lnk$score, 0.5)
 })
 
 test_that("LinkPeaks computes z-scores when zscore = TRUE", {

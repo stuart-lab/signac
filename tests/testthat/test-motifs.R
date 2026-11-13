@@ -281,8 +281,8 @@ test_that("AddMotifs Assay/StdAssay errors", {
   expect_error(
     AddMotifs(
       object = SeuratObject::CreateAssayObject(
-        counts = matrix(0, 3, 3,
-          dimnames = list(c("a", "b", "c"), c("x", "y", "z")))
+        counts = as(matrix(0, 3, 3,
+          dimnames = list(c("a", "b", "c"), c("x", "y", "z"))), "CsparseMatrix")
       ),
       genome = "fake",
       pfm = list()
@@ -292,8 +292,8 @@ test_that("AddMotifs Assay/StdAssay errors", {
   expect_error(
     AddMotifs(
       object = SeuratObject::CreateAssay5Object(
-        counts = matrix(0, 3, 3,
-          dimnames = list(c("a", "b", "c"), c("x", "y", "z")))
+        counts = as(matrix(0, 3, 3,
+          dimnames = list(c("a", "b", "c"), c("x", "y", "z"))), "CsparseMatrix")
       ),
       genome = "fake",
       pfm = list()
@@ -381,8 +381,8 @@ test_that("MotifPlot errors on non-GRangesAssay", {
   skip_if_not_installed("ggseqlogo")
   obj <- atac_small
   obj[["normal"]] <- SeuratObject::CreateAssay5Object(
-    counts = matrix(0, 3, ncol(atac_small),
-      dimnames = list(c("a", "b", "c"), colnames(atac_small)))
+    counts = as(matrix(0, 3, ncol(atac_small),
+      dimnames = list(c("a", "b", "c"), colnames(atac_small))), "CsparseMatrix")
   )
   expect_error(
     MotifPlot(obj, motifs = "M1", assay = "normal"),
@@ -468,8 +468,8 @@ test_that("SetMotifData Seurat dispatches", {
 test_that("FindMotifs errors on non-ChromatinAssay5", {
   obj <- atac_small
   obj[["normal"]] <- SeuratObject::CreateAssay5Object(
-    counts = matrix(0, 3, ncol(atac_small),
-      dimnames = list(c("a", "b", "c"), colnames(atac_small)))
+    counts = as(matrix(0, 3, ncol(atac_small),
+      dimnames = list(c("a", "b", "c"), colnames(atac_small))), "CsparseMatrix")
   )
   DefaultAssay(obj) <- "normal"
   expect_error(
@@ -573,6 +573,86 @@ test_that("FindMotifs works when motif.names come from the PWM list", {
   expect_equal(nrow(res), 3)
   expect_equal(sort(res$motif.name), paste0("M", 1:3))
   expect_false(anyNA(res$motif.name))
+})
+
+test_that("FindMotifs falls back to motif IDs when no motif names are stored", {
+  obj <- atac_small
+  nrow_data <- nrow(obj[["peaks"]])
+  set.seed(1)
+  motif_data <- sparseMatrix(
+    i = sample(1:nrow_data, 60, replace = TRUE),
+    j = sample(1:3, 60, replace = TRUE),
+    x = 1,
+    dims = c(nrow_data, 3),
+    dimnames = list(rownames(obj[["peaks"]]), paste0("M", 1:3))
+  )
+  motif_data <- as((motif_data > 0) * 1, "CsparseMatrix")
+  # no PWMs and no motif.names: the motif.names slot is empty
+  Motifs(obj) <- CreateMotifObject(data = motif_data)
+  expect_length(GetMotifData(object = Motifs(obj), slot = "motif.names"), 0)
+  features <- head(rownames(obj[["peaks"]]), 20)
+  background <- setdiff(rownames(obj[["peaks"]]), features)
+  res <- FindMotifs(
+    object = obj, features = features, background = background,
+    verbose = FALSE
+  )
+  expect_equal(nrow(res), 3)
+  expect_equal(res$motif.name, res$motif)
+
+  # names stored for only some motifs: the others fall back to their ID
+  motif.obj <- Motifs(obj)
+  motif.obj@motif.names <- list(M3 = "three", M1 = NA)
+  Motifs(obj) <- motif.obj
+  res <- FindMotifs(
+    object = obj, features = features, background = background,
+    verbose = FALSE
+  )
+  expect_equal(
+    res$motif.name,
+    unname(c(M1 = "M1", M2 = "M2", M3 = "three")[res$motif])
+  )
+})
+
+test_that("FindMotifs default background uses the requested assay", {
+  obj <- atac_small
+  nrow_data <- nrow(obj[["peaks"]])
+  set.seed(1)
+  motif_data <- sparseMatrix(
+    i = sample(1:nrow_data, 60, replace = TRUE),
+    j = sample(1:3, 60, replace = TRUE),
+    x = 1,
+    dims = c(nrow_data, 3),
+    dimnames = list(rownames(obj[["peaks"]]), paste0("M", 1:3))
+  )
+  motif_data <- as((motif_data > 0) * 1, "CsparseMatrix")
+  # store motif names so this test only depends on the background lookup
+  motif.obj <- CreateMotifObject(data = motif_data)
+  motif.obj@motif.names <- list(M1 = "one", M2 = "two", M3 = "three")
+  Motifs(obj) <- motif.obj
+  features <- head(rownames(obj[["peaks"]]), 20)
+  expected <- FindMotifs(
+    object = obj, features = features,
+    background = rownames(obj[["peaks"]]), verbose = FALSE
+  )
+  # the default assay is not the assay being tested: background = NULL must
+  # use the peaks of the requested assay, not the RNA features
+  DefaultAssay(obj) <- "RNA"
+  expect_no_warning(
+    res <- FindMotifs(
+      object = obj, features = features, assay = "peaks",
+      background = NULL, verbose = FALSE
+    )
+  )
+  expect_equal(res, expected)
+  expect_equal(
+    res$motif.name,
+    unname(c(M1 = "one", M2 = "two", M3 = "three")[res$motif])
+  )
+  # every peak in the assay was used as background
+  expect_equal(
+    unname(res$background),
+    unname(colSums(motif_data)[res$motif])
+  )
 })
 
 test_that("Motif meta.data is validated and subset per motif", {
@@ -733,6 +813,25 @@ test_that("CreateMotifMatrix pads missing features with all-zero rows", {
   )
   expect_equal(sum(out.lgl["chrZ:1-100", ]), 0)
   expect_true(is(out.lgl, "lsparseMatrix"))
+})
+
+test_that("PadMissingFeatures keeps a matrix for a single motif", {
+  m <- Matrix::sparseMatrix(
+    i = c(1, 2), j = c(1, 1), x = 1, dims = c(2, 1),
+    dimnames = list(c("chr1:1-100", "chr1:200-300"), "MA1")
+  )
+  feature_order <- c("chr1:1-100", "chrZ:1-100", "chr1:200-300")
+  out <- PadMissingFeatures(
+    motif.matrix = m,
+    feature_order = feature_order,
+    missing.features = "chrZ:1-100"
+  )
+  # previously the single column was dropped to a numeric vector
+  expect_true(is(out, "sparseMatrix"))
+  expect_equal(dim(out), c(3, 1))
+  expect_equal(rownames(out), feature_order)
+  expect_equal(colnames(out), "MA1")
+  expect_equal(as.numeric(out[, 1]), c(1, 0, 1))
 })
 
 test_that("FindMotifs computes valid hypergeometric enrichment p-values", {

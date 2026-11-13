@@ -24,6 +24,12 @@ Returns a \code{\link[GenomicRanges:GRanges]{GenomicRanges::GRanges()}} object
 Resize GenomicRanges upstream and or downstream.
 From \url{https://support.bioconductor.org/p/78652/}
 }
+\details{
+Extended ranges are trimmed to the sequence bounds when the
+sequence lengths are known. Ranges on non-circular sequences are always
+clipped so that they do not start before position 1, even when the sequence
+lengths are unknown.
+}
 \examples{
 Extend(x = granges(atac_small), upstream = 100, downstream = 100)
 }
