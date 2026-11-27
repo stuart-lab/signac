@@ -25,7 +25,7 @@ setRepositories(ind=1:3) # needed to automatically install Bioconductor dependen
 install.packages("Signac")
 ```
 
-To release the latest develop version from GitHub:
+To install the latest develop version from GitHub:
 
 ``` r
 if (!requireNamespace("remotes", quietly = TRUE))

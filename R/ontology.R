@@ -17,20 +17,25 @@
 #' enrichment universe) and the term gene sets are evaluated within the same
 #' variable-feature space. Requires variable features to be set for the assay
 #' (e.g. with [FindTopFeatures()]).
-#' @param scoreType `scoreType` parameter for [fgsea::fgseaSimple()].
-#' Options are "std", "pos", "neg" (two-tailed or one-tailed tests).
+#' @param scoreType `scoreType` parameter passed to [fgsea::fgsea()].
+#' Options are `"std"` (two-tailed test), `"pos"` or `"neg"` (one-tailed tests
+#' for positive or negative enrichment). Default is `"pos"`.
 #' @param direction Which direction of enrichment to retain. `"up"` (default)
 #' keeps terms with positive NES (enriched in the identity class), `"down"`
 #' keeps terms with negative NES (depleted), and `"both"` retains both and
 #' orders terms by `abs(NES)`. When `scoreType` is `"pos"` or `"neg"` only
-#' one direction is testable, so set `direction` accordingly.
+#' one direction is testable, so set `direction` accordingly: use
+#' `scoreType = "neg"` or `"std"` with `direction = "down"`, and
+#' `scoreType = "pos"` or `"std"` with `direction = "up"`. A warning is raised
+#' for the incompatible combinations (`"pos"` with `"down"`, `"neg"` with
+#' `"up"`), which return no terms.
 #' @param top.n Number of top enriched terms to retain for each set of cells. If
 #' NULL, retain all terms.
 #' @param padj.cutoff Maximum adjusted p-value for a term to be retained.
 #' @param verbose Display messages.
 #' @param ... Additional arguments passed to [Seurat::FindMarkers()]
 #'
-#' @importFrom SeuratObject VariableFeatures Idents RenameIdents DefaultAssay
+#' @importFrom SeuratObject VariableFeatures Idents DefaultAssay
 #' @importFrom utils txtProgressBar setTxtProgressBar
 #' @importFrom stats setNames
 #'
@@ -58,6 +63,21 @@ EnrichedTerms <- function(
     stop("Please install fgsea: BiocManager::install('fgsea')")
   }
   direction <- match.arg(arg = direction)
+  if (
+    (identical(x = scoreType, y = "pos") && direction == "down") ||
+    (identical(x = scoreType, y = "neg") && direction == "up")
+  ) {
+    warning(
+      "scoreType = '", scoreType, "' only tests for ",
+      ifelse(test = scoreType == "pos", yes = "positive", no = "negative"),
+      " enrichment, so direction = '", direction, "' will return no terms. ",
+      "Use scoreType = '",
+      ifelse(test = direction == "down", yes = "neg", no = "pos"),
+      "' or 'std' instead.",
+      call. = FALSE,
+      immediate. = TRUE
+    )
+  }
 
   assay <- assay %||% DefaultAssay(object = object)
 

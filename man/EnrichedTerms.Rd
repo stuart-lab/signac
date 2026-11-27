@@ -37,14 +37,19 @@ enrichment universe) and the term gene sets are evaluated within the same
 variable-feature space. Requires variable features to be set for the assay
 (e.g. with \code{\link[=FindTopFeatures]{FindTopFeatures()}}).}
 
-\item{scoreType}{\code{scoreType} parameter for \code{\link[fgsea:fgseaSimple]{fgsea::fgseaSimple()}}.
-Options are "std", "pos", "neg" (two-tailed or one-tailed tests).}
+\item{scoreType}{\code{scoreType} parameter passed to \code{\link[fgsea:fgsea]{fgsea::fgsea()}}.
+Options are \code{"std"} (two-tailed test), \code{"pos"} or \code{"neg"} (one-tailed tests
+for positive or negative enrichment). Default is \code{"pos"}.}
 
 \item{direction}{Which direction of enrichment to retain. \code{"up"} (default)
 keeps terms with positive NES (enriched in the identity class), \code{"down"}
 keeps terms with negative NES (depleted), and \code{"both"} retains both and
 orders terms by \code{abs(NES)}. When \code{scoreType} is \code{"pos"} or \code{"neg"} only
-one direction is testable, so set \code{direction} accordingly.}
+one direction is testable, so set \code{direction} accordingly: use
+\code{scoreType = "neg"} or \code{"std"} with \code{direction = "down"}, and
+\code{scoreType = "pos"} or \code{"std"} with \code{direction = "up"}. A warning is raised
+for the incompatible combinations (\code{"pos"} with \code{"down"}, \code{"neg"} with
+\code{"up"}), which return no terms.}
 
 \item{top.n}{Number of top enriched terms to retain for each set of cells. If
 NULL, retain all terms.}

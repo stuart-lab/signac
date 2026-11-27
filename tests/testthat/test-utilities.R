@@ -601,3 +601,280 @@ test_that("SparseSpearmanCor is unaffected by an all-zero column", {
     tolerance = 1e-6
   )
 })
+# Fragment2 seqlevels mapping -------------------------------------------------
+
+test_that("MapSeqnames converts names in both directions and keeps unmapped names", {
+  seqmap <- c(chr1 = "1", chr2 = "2")
+  expect_equal(
+    Signac:::MapSeqnames(c("chr1", "chr2", "chrX"), seqmap, to = "file"),
+    c("1", "2", "chrX")
+  )
+  expect_equal(
+    Signac:::MapSeqnames(c("1", "2", "chrX"), seqmap, to = "object"),
+    c("chr1", "chr2", "chrX")
+  )
+  expect_equal(Signac:::MapSeqnames(c("chr1"), NULL, to = "file"), "chr1")
+})
+
+# the bundled fragment file with "chr1" renamed to "1" in the file, mapped back
+# to "chr1" through the Fragment2 seqlevels slot
+renamed_fragment_objects <- function() {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  d <- read.table(gzfile(fpath), sep = "\t")
+  d$V1 <- sub(pattern = "^chr", replacement = "", x = d$V1)
+  tsv <- tempfile(fileext = ".tsv")
+  write.table(d, tsv, sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE)
+  gz <- tempfile(fileext = ".tsv.gz")
+  Rsamtools::bgzip(file = tsv, dest = gz, overwrite = TRUE)
+  invisible(Rsamtools::indexTabix(file = gz, format = "bed"))
+  cells <- colnames(atac_small)
+  original <- atac_small
+  Fragments(original) <- NULL
+  Fragments(original) <- CreateFragmentObject(
+    path = fpath, cells = cells, tolerance = 0.5, verbose = FALSE
+  )
+  renamed <- atac_small
+  Fragments(renamed) <- NULL
+  Fragments(renamed) <- CreateFragmentObject(
+    path = gz, cells = cells, tolerance = 0.5, verbose = FALSE,
+    seqlevels = c(chr1 = "1")
+  )
+  list(original = original, renamed = renamed, data = d)
+}
+
+test_that("tabix readers apply the Fragment2 seqlevels mapping", {
+  objs <- renamed_fragment_objects()
+  region <- GRanges("chr1", IRanges(min(objs$data$V2), max(objs$data$V3)))
+
+  reads.original <- Signac:::MultiGetReadsInRegion(
+    object = objs$original, region = region, verbose = FALSE
+  )
+  reads.renamed <- Signac:::MultiGetReadsInRegion(
+    object = objs$renamed, region = region, verbose = FALSE
+  )
+  expect_gt(nrow(reads.original), 0)
+  expect_equal(reads.renamed, reads.original)
+  expect_equal(unique(reads.renamed$chr), "chr1")
+
+  cut.region <- GRanges("chr1", IRanges(start = 10000, end = 20000))
+  expect_equal(
+    Signac:::CutMatrix(object = objs$renamed, region = cut.region, verbose = FALSE),
+    Signac:::CutMatrix(object = objs$original, region = cut.region, verbose = FALSE)
+  )
+
+  sites <- GRanges(
+    "chr1", IRanges(start = c(10000, 181348), width = 1), strand = c("+", "-")
+  )
+  windows <- resize(x = sites, width = 1001, fix = "center")
+  pileup.renamed <- Signac:::CreateRegionPileupMatrix(
+    object = objs$renamed[["peaks"]], regions = windows, verbose = FALSE
+  )
+  pileup.original <- Signac:::CreateRegionPileupMatrix(
+    object = objs$original[["peaks"]], regions = windows, verbose = FALSE
+  )
+  expect_gt(sum(pileup.original), 0)
+  expect_equal(pileup.renamed, pileup.original)
+
+  rm.renamed <- RegionMatrix(
+    object = objs$renamed, regions = sites, verbose = FALSE
+  )
+  rm.original <- RegionMatrix(
+    object = objs$original, regions = sites, verbose = FALSE
+  )
+  expect_gt(sum(sapply(rm.original$matrix, sum)), 0)
+  expect_equal(rm.renamed, rm.original)
+})
+
+test_that("CoveragePlot works with a renamed fragment file", {
+  objs <- renamed_fragment_objects()
+  p.renamed <- CoveragePlot(
+    object = objs$renamed, region = "chr1:10000-20000",
+    annotation = FALSE, peaks = FALSE
+  )
+  p.original <- CoveragePlot(
+    object = objs$original, region = "chr1:10000-20000",
+    annotation = FALSE, peaks = FALSE
+  )
+  expect_equal(
+    ggplot2::ggplot_build(p.renamed)$data,
+    ggplot2::ggplot_build(p.original)$data
+  )
+})
+
+# AddChromatinModule ----------------------------------------------------------
+
+test_that("AddChromatinModule works with the default layer", {
+  skip_if_not_installed("chromVAR")
+  skip_if_not_installed("BSgenome")
+  skip_if_not_installed("Biostrings")
+  features <- list(
+    module.a = rownames(x = atac_small)[1:50],
+    module.b = rownames(x = atac_small)[51:100]
+  )
+  # a small random chr1 sequence covering every peak is enough for the GC
+  # bias computation, and avoids depending on a full BSgenome package
+  set.seed(1)
+  genome.length <- max(end(x = granges(x = atac_small))) + 1000
+  genome <- Biostrings::DNAStringSet(x = c(
+    chr1 = paste(
+      sample(x = c("A", "C", "G", "T"), size = genome.length, replace = TRUE),
+      collapse = ""
+    )
+  ))
+  # layer = NULL (the default) previously errored: DefaultLayer() was called
+  # on the Seurat object rather than the assay. The chromVAR assay is built
+  # from a sparse matrix, so there is no warning about coercing a dense matrix
+  expect_no_warning(
+    obj <- AddChromatinModule(
+      object = atac_small,
+      features = features,
+      genome = genome,
+      verbose = FALSE
+    ),
+    message = "Coercing"
+  )
+  expect_true(all(c("module.a", "module.b") %in% colnames(x = obj[[]])))
+  expect_true(is.numeric(x = obj$module.a))
+  expect_equal(names(x = obj$module.a), colnames(x = atac_small))
+  expect_gt(sum(!is.na(x = obj$module.a)), 0)
+})
+
+# ApplyMatrixByGroup ----------------------------------------------------------
+
+test_that("ApplyMatrixByGroup handles cells with an NA group", {
+  mat <- sparseMatrix(
+    i = c(1, 2, 3, 4, 5), j = c(1, 2, 3, 1, 2), x = c(1, 2, 3, 4, 5),
+    dims = c(5, 3),
+    dimnames = list(paste0("c", 1:5), c("100", "101", "102"))
+  )
+  groups <- c(c1 = "a", c2 = NA, c3 = "b", c4 = "a", c5 = NA)
+  res <- Signac:::ApplyMatrixByGroup(
+    mat = mat, groups = groups, fun = colSums, normalize = FALSE
+  )
+  # one row per group (including the NA group, once) per position
+  expect_equal(nrow(x = res), 3 * 3)
+  expect_equal(res$count[res$group %in% "a"], c(5, 0, 0))
+  expect_equal(res$count[res$group %in% "b"], c(0, 0, 3))
+  expect_equal(res$count[is.na(x = res$group)], c(0, 7, 0))
+
+  # normalization finds the scale factor for the NA group
+  gsf <- c(a = 2, b = 1, 4)
+  names(x = gsf)[3] <- NA
+  res <- Signac:::ApplyMatrixByGroup(
+    mat = mat, groups = groups, fun = colSums, normalize = TRUE,
+    group.scale.factors = gsf, scale.factor = 1
+  )
+  expect_equal(res$norm.value[is.na(x = res$group)], c(0, 7, 0) / 4)
+  expect_equal(res$norm.value[res$group %in% "a"], c(5, 0, 0) / 2)
+})
+
+test_that("CoveragePlot works when group.by contains NA", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  obj <- atac_small
+  Fragments(obj) <- CreateFragmentObject(
+    path = fpath, cells = colnames(x = obj), tolerance = 0.5, verbose = FALSE
+  )
+  obj$grp <- rep(x = c("a", "b", NA), length.out = ncol(x = obj))
+  p <- CoveragePlot(
+    object = obj, region = "chr1:10000-20000", group.by = "grp",
+    annotation = FALSE, peaks = FALSE
+  )
+  expect_s3_class(p, "ggplot")
+})
+
+# Extend clipping --------------------------------------------------------------
+
+test_that("Extend does not produce a start before 1 without seqlengths", {
+  gr <- GRanges(
+    "chr1", IRanges(start = c(100, 300), end = c(200, 400)),
+    strand = c("+", "-")
+  )
+  e <- Extend(x = gr, upstream = 1000, downstream = 1000)
+  expect_equal(start(x = e), c(1, 1))
+  expect_equal(end(x = e), c(1200, 1400))
+  e <- Extend(x = gr, upstream = 1000, downstream = 1000, from.midpoint = TRUE)
+  expect_true(all(start(x = e) >= 1))
+  # ranges away from the sequence start are unchanged
+  gr2 <- GRanges("chr1", IRanges(start = 5000, end = 6000), strand = "+")
+  expect_equal(start(x = Extend(x = gr2, upstream = 1000)), 4000)
+})
+
+# Zero-count matrices are numeric ----------------------------------------------
+
+test_that("all-zero sparse matrices are numeric, not logical pattern matrices", {
+  X <- sparseMatrix(
+    i = 1, j = 1, x = 2, dims = c(2, 2),
+    dimnames = list(c("a", "b"), c("x", "y"))
+  )
+  # AddMissing on an empty matrix returns only the zero matrix it builds
+  out <- Signac:::AddMissing(X[, 0, drop = FALSE], cells = c("x", "y"))
+  expect_s4_class(out, "dgCMatrix")
+  out <- Signac:::AddMissing(X[0, , drop = FALSE], features = c("a", "b"))
+  expect_s4_class(out, "dgCMatrix")
+  out <- Signac:::PadMissingCells(
+    mat = X[0, , drop = FALSE], cells = c("a", "b")
+  )
+  expect_s4_class(out, "dgCMatrix")
+
+  # PartialMatrix for regions with no fragments
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  tbx <- Rsamtools::TabixFile(file = fpath)
+  empty.regions <- GRanges(
+    "chr1", IRanges(start = c(1, 5000), end = c(100, 5100))
+  )
+  pm <- Signac:::PartialMatrix(
+    tabix = tbx, regions = empty.regions, cells = colnames(x = atac_small)
+  )
+  expect_s4_class(pm, "dgCMatrix")
+  expect_equal(dim(x = pm), c(2, ncol(x = atac_small)))
+  pm <- Signac:::PartialMatrix(tabix = tbx, regions = empty.regions)
+  expect_s4_class(pm, "dgCMatrix")
+
+  # cut matrix for a region with no fragments
+  cm <- Signac:::SingleFileCutMatrix(
+    cellmap = c(cell1 = "cell1"), seqmap = NULL,
+    region = GRanges("chr1:1-100"), tabix.file = tbx, verbose = FALSE
+  )
+  expect_s4_class(cm, "dgCMatrix")
+  expect_equal(dim(x = cm), c(1, 100))
+})
+
+# Insertions on the first base of a region -----------------------------------
+
+test_that("cut matrices count an end insertion on the first base of the region", {
+  # insertions are at base raw + 1, so this fragment has insertions at bases
+  # 3001 and 4000. The fragment itself ends before the region at 4000
+  frag_df <- data.frame(
+    chr = "chr1", start = c(3000, 4100), end = c(3999, 4150),
+    bc = "cell1", n = 1
+  )
+  tsv <- tempfile(fileext = ".tsv")
+  write.table(
+    x = frag_df, file = tsv, sep = "\t", quote = FALSE,
+    row.names = FALSE, col.names = FALSE
+  )
+  gz <- tempfile(fileext = ".tsv.gz")
+  Rsamtools::bgzip(file = tsv, dest = gz, overwrite = TRUE)
+  invisible(Rsamtools::indexTabix(file = gz, format = "bed"))
+  tbx <- Rsamtools::TabixFile(file = gz)
+  for (s in c("+", "-")) {
+    region <- GRanges("chr1", IRanges(start = 4000, end = 4200), strand = s)
+    cm <- Signac:::SingleFileCutMatrix(
+      cellmap = c(cell1 = "cell1"), seqmap = NULL,
+      region = region, tabix.file = tbx, verbose = FALSE
+    )
+    # base 4000 (column 1), plus bases 4101 and 4151 from the second fragment
+    expect_equal(which(x = as.vector(x = cm[1, ]) > 0), c(1, 102, 152))
+    expect_equal(sum(cm), 3)
+  }
+  # several regions: ident bookkeeping maps each read to its own region
+  regions <- GRanges(
+    "chr1", IRanges(start = c(4000, 4101), end = c(4200, 4301))
+  )
+  reads <- Signac:::GetReadsInRegion(
+    cellmap = c(cell1 = "cell1"), seqmap = NULL,
+    region = regions, tabix.file = tbx, verbose = FALSE
+  )
+  expect_equal(sort(x = reads$ident), c(1, 1, 2))
+  unlink(x = c(tsv, gz, paste0(gz, ".tbi")))
+})

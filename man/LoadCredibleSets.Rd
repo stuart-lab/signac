@@ -20,9 +20,12 @@ credset_id
 Load fine-mapping credible sets
 }
 \details{
-Required columns: \code{chromosome}, \code{position}, \code{pip}, \code{credset_id}
+Required columns: \code{chromosome}, \code{position}, \code{pip}, \code{cs}. The \code{cs} column
+gives the credible set ID and is returned as \code{credset_id}, and \code{position} is
+returned as \code{base_pair_location}.
 
 Column matching is case-insensitive. Variants with cs = -1 are not in a
-credible set.
+credible set. Variants with a missing (\code{NA}) \code{pip} or \code{cs} value are
+removed.
 }
 \concept{gwas}

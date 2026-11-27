@@ -32,3 +32,4 @@ build.sh
 ^CLAUDE\.md$
 (^|/)__pycache__($|/)
 \.py[co]$
+^Rplots\.pdf$

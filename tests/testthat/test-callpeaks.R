@@ -417,3 +417,132 @@ test_that("CallPeaks multiple fragments works", {
     n = 2
   )
 })
+
+test_that("CallPeaks group.by skips groups with too few cells", {
+  skip_if(
+    Sys.which("macs3") == "",
+    message = "macs3 command line tool not found, skipping test-callpeaks"
+  )
+  obj <- atac_small
+  # one group of 3 cells, which is too small for peak calling, and a large
+  # group whose label contains a path separator
+  small.group <- c(rep("tiny", 3), rep("big/group", ncol(x = obj) - 3))
+  obj <- AddMetaData(object = obj, metadata = small.group, col.name = "grp")
+  expect_warning(
+    peaks <- CallPeaks(
+      object = obj,
+      group.by = "grp",
+      combine.peaks = FALSE,
+      verbose = FALSE
+    ),
+    regexp = "Insufficient cells"
+  )
+  expect_length(object = peaks, n = 1)
+  expect_gt(length(x = peaks[[1]]), 0)
+  expect_true(all(peaks[[1]]$ident == "big/group"))
+
+  # combined output also works
+  peaks.combined <- suppressWarnings(CallPeaks(
+    object = obj, group.by = "grp", verbose = FALSE
+  ))
+  expect_s4_class(object = peaks.combined, class = "GRanges")
+  expect_gt(length(x = peaks.combined), 0)
+
+  # still an error when no group yields peaks
+  obj$grp2 <- rep(x = paste0("g", 1:34), length.out = ncol(x = obj))
+  expect_error(
+    suppressWarnings(CallPeaks(
+      object = obj, group.by = "grp2", idents = c("g1", "g2"), verbose = FALSE
+    )),
+    regexp = "No peaks were called for any group of cells"
+  )
+})
+
+test_that("CallPeaks on an assay returns empty GRanges for too few cells", {
+  skip_if(
+    Sys.which("macs3") == "",
+    message = "macs3 command line tool not found, skipping test-callpeaks"
+  )
+  warns <- character()
+  gr <- withCallingHandlers(
+    expr = CallPeaks(
+      object = atac_small[["peaks"]],
+      cells = colnames(x = atac_small)[1:3],
+      verbose = FALSE
+    ),
+    warning = function(w) {
+      warns <<- c(warns, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  expect_true(any(grepl(pattern = "Insufficient cells", x = warns)))
+  expect_true(any(grepl(pattern = "No peaks were called", x = warns)))
+  expect_s4_class(object = gr, class = "GRanges")
+  expect_length(object = gr, n = 0)
+  # a Seurat-level call for a single set of cells still errors
+  expect_error(
+    suppressWarnings(CallPeaks(
+      object = atac_small, cells = colnames(x = atac_small)[1:3],
+      verbose = FALSE
+    )),
+    regexp = "No peaks were called for the requested cells"
+  )
+})
+
+test_that("CallPeaks sanitises the barcode file name", {
+  skip_if(
+    Sys.which("macs3") == "",
+    message = "macs3 command line tool not found, skipping test-callpeaks"
+  )
+  # the output directory contains a space, which must be left unchanged
+  outdir <- file.path(tempdir(), "callpeaks sanitise")
+  dir.create(path = outdir, showWarnings = FALSE)
+  on.exit(expr = unlink(x = outdir, recursive = TRUE), add = TRUE)
+  gr <- CallPeaks(
+    object = Fragments(atac_small)[[1]],
+    cells = colnames(x = atac_small)[1:50],
+    name = "a/b c",
+    outdir = outdir,
+    cleanup = FALSE,
+    verbose = FALSE
+  )
+  expect_gt(length(x = gr), 0)
+  expect_true(file.exists(file.path(outdir, "a_b_c_barcodes.txt")))
+  expect_true(file.exists(file.path(outdir, "a_b_c_peaks.narrowPeak")))
+
+  # a name containing a quote is passed safely to the shell, and cleanup
+  # removes the barcode file
+  gr.quote <- CallPeaks(
+    object = Fragments(atac_small)[[1]],
+    cells = colnames(x = atac_small)[1:50],
+    name = "CD4' T",
+    outdir = outdir,
+    cleanup = TRUE,
+    verbose = FALSE
+  )
+  expect_equal(object = length(x = gr.quote), expected = length(x = gr))
+  expect_false(file.exists(file.path(outdir, "CD4'_T_barcodes.txt")))
+  expect_false(file.exists(file.path(outdir, "CD4'_T_peaks.narrowPeak")))
+})
+
+test_that("CallPeaks group.by skips small groups split across fragment files", {
+  skip_if(
+    Sys.which("macs3") == "",
+    message = "macs3 command line tool not found, skipping test-callpeaks"
+  )
+  obj <- combined
+  # "small" has 3 cells in each of the two fragment files, so neither file has
+  # enough cells; "mixed" has 3 cells in the first file and 47 in the second
+  grp <- rep(x = "rest", times = ncol(x = obj))
+  grp[c(1:3, 101:103)] <- "small"
+  grp[c(4:6, 104:150)] <- "mixed"
+  obj$grp <- grp
+  peaks <- suppressWarnings(CallPeaks(
+    object = obj, group.by = "grp", combine.peaks = FALSE, verbose = FALSE
+  ))
+  expect_length(object = peaks, n = 2)
+  idents <- vapply(
+    X = peaks, FUN = function(x) unique(x = x$ident), FUN.VALUE = character(1)
+  )
+  expect_setequal(object = idents, expected = c("rest", "mixed"))
+})

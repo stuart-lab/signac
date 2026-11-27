@@ -169,11 +169,19 @@ ConnectionsToLinks <- function(
   # add group information
   if (!is.null(x = ccans)) {
     ccan.lookup <- ccans$CCAN
-    names(x = ccan.lookup) <- ccans$Peak
+    if (is.factor(x = ccan.lookup)) {
+      # ifelse() would otherwise return the factor's integer codes
+      ccan.lookup <- as.character(x = ccan.lookup)
+    }
+    names(x = ccan.lookup) <- as.character(x = ccans$Peak)
+    # index by name: indexing a named vector by a factor would use the factor's
+    # integer codes rather than its labels
+    peak1 <- as.character(x = conns$Peak1)
+    peak2 <- as.character(x = conns$Peak2)
     groups <- as.vector(x = ifelse(
-      test = is.na(x = ccan.lookup[conns$Peak1]),
-      yes = ccan.lookup[conns$Peak2],
-      no = ccan.lookup[conns$Peak1]
+      test = is.na(x = ccan.lookup[peak1]),
+      yes = ccan.lookup[peak2],
+      no = ccan.lookup[peak1]
     ))
     conns$group <- groups
   } else {
@@ -624,14 +632,14 @@ FindCandidateLinks <- function(
 #' falls within `distance` of any of that gene's TSSs. By default, links are
 #' retained using the observed correlation coefficient only. If `zscore = TRUE`,
 #' the function also computes an expected correlation coefficient for each peak
-#' following the method of Ma et al. ([doi: 10.1016/j.cell.2020.09.056](https://pubmed.ncbi.nlm.nih.gov/33098772/))
+#' following the method of Ma et al. (\doi{10.1016/j.cell.2020.09.056})
 #' using background peaks matched on GC content, accessibility, and sequence
 #' length, and uses this background distribution to compute a z-score and
 #' p-value.
 #' 
 #' Note that in Signac v2 the default `LinkPeaks` behavior has changed to skip
 #' computation of the z-scores. This change was made due to work by Leblanc &
-#' Lettre ([doi: 10.1038/s41598-023-31040-w](https://doi.org/10.1038/s41598-023-31040-w))
+#' Lettre (\doi{10.1038/s41598-023-31040-w})
 #' showing that the z-score method is influenced by the cell type composition of
 #' the dataset, and can result in a higher false negative rate. If required,
 #' z-scores can still be computed by setting `zscore=TRUE`.
@@ -838,7 +846,7 @@ LinkPeaks <- function(
       peak.use <- as.logical(x = peak_distance_matrix[, genes.test[[i]]])
       gene.expression <- t(x = expression.data[genes.test[[i]], , drop = FALSE])
 
-      if (sum(peak.use) < 2) {
+      if (sum(peak.use) < 1) {
         return(list("gene" = NULL, "coef" = NULL, "zscore" = NULL))
       }
 

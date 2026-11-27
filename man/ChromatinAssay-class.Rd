@@ -28,11 +28,11 @@ information about the genome sequence used.}
 genomic annotations. This should be a GRanges object with the following
 columns:
 \itemize{
-\item{tx_id: Transcript ID}
-\item{gene_name: Gene name}
-\item{gene_id: Gene ID}
-\item{gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")}
-\item{type: Annotation type (e.g. "exon", "gap")}
+\item tx_id: Transcript ID
+\item gene_name: Gene name
+\item gene_id: Gene ID
+\item gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")
+\item type: Annotation type (e.g. "exon", "gap")
 }}
 
 \item{\code{bias}}{A vector containing Tn5 integration bias information

@@ -47,7 +47,9 @@ contained in the input matrix.}
 
 \item{region.aggregation}{A named list of \code{RegionAggregation-class} objects.}
 
-\item{ranges}{A GRanges object}
+\item{ranges}{A GRanges object. If \code{NULL} and \code{x} is already a
+\code{GRangesAssay}, the existing ranges (including their sequence information)
+are kept; otherwise ranges are built from the feature names.}
 
 \item{motifs}{A \code{Motif-class} object}
 

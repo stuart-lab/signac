@@ -97,7 +97,10 @@ the object,  peaks will be called separately for each fragment file and for
 each group of cells. Note that to call peaks using a subset of cells, we
 write the cell barcodes into \code{.txt} file/s that are stored in the temp
 directory (\code{\link[base:tempdir]{base::tempdir()}}) by default and removed upon completion (if
-\code{cleanup=TRUE}). If \code{NULL}, peaks are called using all cells.}
+\code{cleanup=TRUE}). If \code{NULL}, peaks are called using all cells. Peaks are
+not called for a group of cells with fewer than 5 cells present in a
+fragment file; such groups are skipped with a warning, and an error is
+raised only if no peaks are called for any group.}
 
 \item{idents}{List of identities to include if grouping cells (only valid if
 also setting the \code{group.by} parameter). If \code{NULL}, peaks will be called

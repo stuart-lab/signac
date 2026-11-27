@@ -138,6 +138,19 @@ test_that("EnrichedTerms runs with var.features = FALSE (full universe)", {
   expect_true("A" %in% names(res))
 })
 
+# Muffle fgsea's "ties in the preranked stats" warning, which is expected for
+# the small simulated dataset and is not what these tests check
+muffle_ties <- function(expr) {
+  withCallingHandlers(
+    expr = expr,
+    warning = function(w) {
+      if (grepl(pattern = "ties in the preranked stats", x = conditionMessage(w))) {
+        invokeRestart("muffleWarning")
+      }
+    }
+  )
+}
+
 test_that("EnrichedTerms padj.cutoff controls which terms are retained", {
   skip_on_cran()
   skip_if_not_installed("Seurat")
@@ -145,14 +158,48 @@ test_that("EnrichedTerms padj.cutoff controls which terms are retained", {
   obj <- make_ontology_object()
   terms <- list(T_up = paste0("g", 1:15), T_bg = paste0("g", 100:140))
   n.terms <- function(x) sum(sapply(X = x, FUN = nrow))
-  loose <- EnrichedTerms(
+  loose <- muffle_ties(EnrichedTerms(
     object = obj, terms = terms, group.by = "grp",
     padj.cutoff = 1, verbose = FALSE
-  )
-  strict <- EnrichedTerms(
+  ))
+  strict <- muffle_ties(EnrichedTerms(
     object = obj, terms = terms, group.by = "grp",
     padj.cutoff = 1e-12, verbose = FALSE
-  )
+  ))
   expect_gt(n.terms(loose), n.terms(strict))
   expect_equal(n.terms(strict), 0)
+})
+
+test_that("EnrichedTerms warns when scoreType and direction are incompatible", {
+  skip_on_cran()
+  skip_if_not_installed("Seurat")
+  skip_if_not_installed("fgsea")
+  obj <- make_ontology_object()
+  terms <- list(T_up = paste0("g", 1:15), T_bg = paste0("g", 100:140))
+  # a one-tailed positive test can never yield negative NES terms
+  expect_warning(
+    res <- muffle_ties(EnrichedTerms(
+      object = obj, terms = terms, group.by = "grp",
+      scoreType = "pos", direction = "down", padj.cutoff = 1,
+      verbose = FALSE, logfc.threshold = 0, min.pct = 0
+    )),
+    "will return no terms"
+  )
+  expect_equal(sum(sapply(X = res, FUN = nrow)), 0)
+  expect_warning(
+    muffle_ties(EnrichedTerms(
+      object = obj, terms = terms, group.by = "grp",
+      scoreType = "neg", direction = "up", padj.cutoff = 1,
+      verbose = FALSE, logfc.threshold = 0, min.pct = 0
+    )),
+    "will return no terms"
+  )
+  # compatible combinations do not raise this warning
+  expect_no_warning(
+    muffle_ties(EnrichedTerms(
+      object = obj, terms = terms, group.by = "grp",
+      scoreType = "pos", direction = "up", padj.cutoff = 1,
+      verbose = FALSE, logfc.threshold = 0, min.pct = 0
+    ))
+  )
 })

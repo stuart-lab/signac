@@ -114,6 +114,23 @@ test_that("LoadCredibleSets handles mixed-case headers", {
   expect_equal(cs$credset_id, 1)
 })
 
+test_that("LoadCredibleSets drops variants with missing pip or cs", {
+  tf <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome\tposition\tpip\tcs",
+    "chr1\t1000\t0.5\t1",
+    "chr1\t2000\tNA\t1",   # missing PIP
+    "chr1\t3000\t0.5\tNA",  # missing credible set
+    "chr1\t4000\t0.2\t2"
+  ), tf)
+  cs <- LoadCredibleSets(credset.file = tf, credset.threshold = 0.01)
+  # previously NA rows were kept as all-NA rows
+  expect_equal(nrow(cs), 2)
+  expect_false(anyNA(cs))
+  expect_equal(cs$base_pair_location, c(1000L, 4000L))
+  expect_equal(cs$credset_id, c(1, 2))
+})
+
 test_that("LoadCredibleSets warns when nothing passes", {
   tf <- tempfile(fileext = ".tsv")
   writeLines(c(
@@ -137,4 +154,15 @@ test_that("LoadCredibleSets errors on no header", {
   writeLines(c("chr1\t1000\t0.5\t1"), tf)
   # data.table will read this with V1, V2 headers
   expect_error(LoadCredibleSets(credset.file = tf), regexp = "header|Missing")
+})
+
+test_that("GWAS loaders treat the path as a file, never as a shell command", {
+  # data.table::fread(input = ) runs a string containing a space as a command
+  # when no such file exists. Each loader must instead fail on the missing file
+  marker <- tempfile()
+  cmd <- paste("touch", marker, "; echo chromosome position r2 pip cs")
+  expect_error(suppressWarnings(LoadGWAS(gwas.file = cmd)))
+  expect_error(suppressWarnings(LoadLDData(ld.file = cmd)))
+  expect_error(suppressWarnings(LoadCredibleSets(credset.file = cmd)))
+  expect_false(file.exists(marker))
 })

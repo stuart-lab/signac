@@ -135,7 +135,8 @@ GetFootprintData <- function(
     ## --- Split into groups ----------------
     # background normalization by group
     bg.norm <- lapply(X = all.groups, FUN = function(x) {
-      cells.use <- names(x = obj.groups)[obj.groups == x]
+      # which() drops NA group assignments rather than producing NA names
+      cells.use <- names(x = obj.groups)[which(x = obj.groups == x)]
       cells.present <- intersect(x = cells.use, y = rownames(x = fp))
       if (length(x = cells.present) == 0) {
         return(NULL)
@@ -272,7 +273,8 @@ Footprint.ChromatinAssay5 <- function(
           names(x = region.end),
           ":1-",
           as.character(x = region.end)
-        )
+        ),
+        verbose = verbose
       )
     }
   }
@@ -389,9 +391,15 @@ Footprint.Seurat <- function(
 }
 
 #' @param genome A [BSgenome::BSgenome-class] object or any other object
-#' supported by [BSgenome::getSeq]. Do `showMethods("getSeq")` to get the list
-#' of all supported object types.
-#' @param region Genomic region to use when assessing bias.
+#' supported by [BSgenome::getSeq] with a `GRanges` and with known sequence
+#' lengths ([Seqinfo::seqlengths]), such as an [Rsamtools::FaFile] for an
+#' indexed FASTA file. Do `showMethods("getSeq")` to get the list of all
+#' supported object types.
+#' @param region Genomic region to use when assessing bias. Tn5 insertions in
+#' this region are counted for each hexamer and normalized by the hexamer
+#' frequency of the whole chromosome(s) the region lies on. Every one of the
+#' 4096 hexamers must be observed at least once among the insertions in the
+#' region, otherwise an error is raised.
 #' @param verbose Display messages
 #'
 #' @importFrom IRanges IRanges
@@ -427,8 +435,10 @@ InsertionBias.ChromatinAssay5 <- function(
   if (!is(object = region, class2 = "GRanges")) {
     region <- GRanges(region)
   }
-  chr.use <- as.character(x = seqnames(x = region))
-  reads <- MultiGetReadsInRegion(object = object, region = region)
+  chr.use <- unique(x = as.character(x = seqnames(x = region)))
+  reads <- MultiGetReadsInRegion(
+    object = object, region = region, verbose = verbose
+  )
   raw <- c(reads$start, reads$end)
   insertions <- GRanges(
     seqnames = c(reads$chr, reads$chr),
@@ -440,8 +450,22 @@ InsertionBias.ChromatinAssay5 <- function(
   # remove sequences containing non-ATCG characters
   keep.seq <- !grepl(pattern = "[^ATCGatcg]", x = names(x = seq.freq))
   insertion_hex_freq <- as.matrix(x = seq.freq[keep.seq])
+  # fetch whole chromosomes as GRanges: a character vector of sequence names is
+  # only supported by some genome classes (e.g. BSgenome) and not by FaFile
+  chr.lengths <- seqlengths(x = genome)[chr.use]
+  if (any(is.na(x = chr.lengths))) {
+    stop(
+      "Sequence lengths not available in the genome for: ",
+      paste(chr.use[is.na(x = chr.lengths)], collapse = ", ")
+    )
+  }
+  chr.ranges <- GRanges(
+    seqnames = chr.use,
+    ranges = IRanges(start = 1L, end = as.integer(x = chr.lengths)),
+    strand = "+"
+  )
   genome_freq <- Biostrings::oligonucleotideFrequency(
-    x = Biostrings::getSeq(x = genome, chr.use),
+    x = Biostrings::getSeq(x = genome, chr.ranges),
     width = 6
   )
   if (inherits(x = genome_freq, what = "matrix")) {

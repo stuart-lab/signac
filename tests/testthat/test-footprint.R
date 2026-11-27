@@ -60,6 +60,53 @@ test_that("Footprint works end-to-end", {
   expect_equal(RegionAggNames(object = test_atac), c("MA0030.1", "MA0031.1"))
 })
 
+# InsertionBias / expected insertions -------------------------------------------
+
+# InsertionBias requires every one of the 4096 hexamers to be observed among the
+# Tn5 insertions in the region. fragments_hexamer.tsv.gz holds the bundled
+# fragments plus one fragment per hexamer; see data-raw/hexamer_fragments.R.
+hexfrag.path <- "../testdata/fragments_hexamer.tsv.gz"
+
+test_that("InsertionBias and Footprint(compute.expected) work with a FaFile", {
+  skip_if_not_installed("Biostrings")
+  skip_if_not_installed("motifmatchr")
+  obj <- atac_small
+  Fragments(obj) <- NULL
+  Fragments(obj) <- CreateFragmentObject(
+    path = hexfrag.path, cells = cells, verbose = FALSE, tolerance = 0.5
+  )
+
+  # InsertionBias on a FaFile previously failed in getSeq(genome, "chr1")
+  chr.len <- GenomeInfoDb::seqlengths(genome)[["chr1"]]
+  biased <- InsertionBias(
+    object = obj, genome = genome,
+    region = paste0("chr1:1-", chr.len), verbose = FALSE
+  )
+  bias <- Bias(object = biased)
+  expect_length(bias, 4096)
+  expect_true(all(is.finite(bias)))
+  expect_true(all(bias > 0))
+  expect_true(all(nchar(names(bias)) == 6))
+
+  # Footprint computes the bias itself when none is stored
+  expect_null(Bias(object = obj))
+  obj <- suppressWarnings(AddMotifs(
+    object = obj, genome = genome, pfm = pwm, verbose = FALSE
+  ))
+  obj <- Footprint(
+    object = obj, motif.name = names(x = pwm),
+    compute.expected = TRUE, genome = genome, verbose = FALSE
+  )
+  expect_equal(Bias(object = obj[["peaks"]]), bias)
+  fp <- GetFootprintData(object = obj, features = "MA0031.1")
+  expect_setequal(unique(fp$class), c("Observed", "Expected"))
+  expected.counts <- fp$count[fp$class == "Expected"]
+  expect_true(all(is.finite(expected.counts)))
+  expect_true(all(expected.counts > 0))
+  # observed counts include the bundled fragments, as without the extra ones
+  expect_gt(sum(fp$count[fp$class == "Observed"]), 0)
+})
+
 # BackgroundMeanNorm -----------------------------------------------------------
 
 test_that("BackgroundMeanNorm divides matrix by flank mean", {
@@ -163,8 +210,8 @@ test_that("GetMotifSize handles multiple features", {
 test_that("GetFootprintData errors on non-ChromatinAssay5", {
   obj <- atac_small
   obj[["normal"]] <- SeuratObject::CreateAssay5Object(
-    counts = matrix(0, 3, ncol(atac_small),
-      dimnames = list(c("a", "b", "c"), colnames(atac_small)))
+    counts = as(matrix(0, 3, ncol(atac_small),
+      dimnames = list(c("a", "b", "c"), colnames(atac_small))), "CsparseMatrix")
   )
   expect_error(
     GetFootprintData(obj, features = "TF1", assay = "normal"),

@@ -225,7 +225,8 @@ ATACqc.Seurat <- function(
 
 #' @param verbose Display messages
 #' @rdname BinarizeCounts
-#' @importFrom methods is slot "slot<-"
+#' @importFrom methods is slot "slot<-" as
+#' @importFrom Matrix drop0
 #' @export
 #' @concept preprocessing
 #' @examples
@@ -237,15 +238,28 @@ BinarizeCounts.default <- function(
   verbose = TRUE,
   ...
 ) {
-  if (inherits(x = object, what = "CsparseMatrix")) {
-    slot(object = object, name = "x") <- rep.int(
-      x = 1,
-      times = length(
-        x = slot(object = object, name = "x")
-      )
+  if (inherits(x = object, what = "IterableMatrix")) {
+    if (!requireNamespace("BPCells", quietly = TRUE)) {
+      stop("Please install BPCells: remotes::install_github('bnprks/BPCells')")
+    }
+    # any non-zero value becomes 1
+    object <- BPCells::binarize(
+      mat = object, threshold = 0, strict_inequality = TRUE
     )
+  } else if (inherits(x = object, what = "CsparseMatrix")) {
+    if (!is(object = object, class2 = "dsparseMatrix")) {
+      # pattern (ngCMatrix) and logical (lgCMatrix) matrices have no numeric
+      # x slot; convert to a double matrix first
+      object <- as(object = object, Class = "dMatrix")
+    }
+    # explicitly stored zeros must remain zero, so test each stored value
+    # rather than setting every stored value to 1
+    slot(object = object, name = "x") <- as.numeric(
+      x = slot(object = object, name = "x") != 0
+    )
+    object <- drop0(x = object)
   } else {
-    object[object > 1] <- 1
+    object[object != 0] <- 1
   }
   return(object)
 }
@@ -363,7 +377,9 @@ DownsampleFeatures <- function(
 #' specifying the minimum number of counts for the feature
 #' to be included in the set of VariableFeatures. For example, setting to 10
 #' will include features with >10 total counts in the set of VariableFeatures.
-#' If `NULL`, include all features in VariableFeatures.
+#' If `NULL`, include all features in VariableFeatures. If `NA`, compute and
+#' store the feature metadata (total count and percentile for each feature)
+#' without changing the VariableFeatures for the assay.
 #' @param verbose Display messages
 #'
 #' @importFrom Matrix rowSums
@@ -390,10 +406,12 @@ FindTopFeatures.default <- function(
 # defined in one place.
 #
 # @param counts A named numeric vector of total counts per feature
-# @param min.cutoff Either NULL (all features variable), a numeric count
-# threshold, or a percentile given as "q<n>"
+# @param min.cutoff Either NULL (all features variable), NA (no variable
+# feature selection), a numeric count threshold, or a percentile given as
+# "q<n>"
 #
-# @return A data.frame with count, percentile, rank and variable columns
+# @return A data.frame with count, percentile, rank and variable columns. Only
+# the count and percentile columns are returned when min.cutoff is NA.
 #
 #' @importFrom stats ecdf
 HVFInfoFromCounts <- function(counts, min.cutoff = "q5") {
@@ -403,6 +421,12 @@ HVFInfoFromCounts <- function(counts, min.cutoff = "q5") {
     count = counts,
     percentile = e.dist(counts)
   )
+  if (IsNACutoff(x = min.cutoff)) {
+    # only compute the feature metadata; do not select variable features.
+    # The rank column is omitted because SeuratObject treats a vf_*_rank
+    # column as a variable feature selection.
+    return(hvf.info)
+  }
   hvf.info$rank <- rank(x = -hvf.info$percentile, ties.method = "min")
   if (is.null(x = min.cutoff)) {
     hvf.info$variable <- TRUE
@@ -469,8 +493,22 @@ FindTopFeatures.Assay5 <- function(
   }
   # percentile, rank and cutoff are computed on the counts summed over layers
   hvf.use <- HVFInfoFromCounts(counts = total.counts, min.cutoff = min.cutoff)
-  object[["var.features"]] <- NULL
-  object[["var.features.rank"]] <- NULL
+  keep.vf <- IsNACutoff(x = min.cutoff)
+  if (keep.vf) {
+    # min.cutoff = NA: store the feature metadata but leave the variable
+    # features unchanged. Record the current variable features so they can be
+    # restored if adding the new metadata columns would otherwise change them.
+    has.vf.cols <- any(
+      c("var.features", "var.features.rank") %in% colnames(x = object[[]])
+    )
+    old.vf <- tryCatch(
+      expr = VariableFeatures(object = object),
+      error = function(e) NULL
+    )
+  } else {
+    object[["var.features"]] <- NULL
+    object[["var.features.rank"]] <- NULL
+  }
   for (i in seq_along(along.with = layer)) {
     hvf.layer <- hvf.use
     colnames(x = hvf.layer) <- paste(
@@ -482,7 +520,20 @@ FindTopFeatures.Assay5 <- function(
     )
     object[[names(x = hvf.layer)]] <- hvf.layer
   }
+  if (keep.vf && !has.vf.cols && length(x = old.vf) > 0) {
+    # variable features were derived from another method's feature metadata;
+    # pin them so that the new columns do not change the selection
+    VariableFeatures(object = object) <- old.vf
+  }
   return(object)
+}
+
+# Check whether a min.cutoff value is a single NA
+#
+# @param x A min.cutoff value
+# @return TRUE if x is a length-one NA value
+IsNACutoff <- function(x) {
+  return(length(x = x) == 1 && is.na(x = x))
 }
 
 #' @rdname FindTopFeatures
@@ -549,7 +600,11 @@ FindTopFeatures.Seurat <- function(
 #' @param assay Name of assay to use. If NULL, use the default assay.
 #' @param layer Name of layer to use. If NULL, use the default layer(s).
 #' @param nfeatures Number of features to selected as top variable features.
-#' @param loess.span `span` parameter passed to the [stats::loess()] function
+#' @param loess.span `span` parameter passed to the [stats::loess()] function.
+#' If the span is too small for every local fit to contain enough features with
+#' distinct mean values (for example in small datasets where many features share
+#' the same mean), it is increased to the smallest workable value and a message
+#' is displayed.
 #' @param min.cutoff Minimum number of counts for a feature to be eligible for
 #' variable feature selection.
 #' @param weight.mean How much to weight the ranking of features according to
@@ -595,6 +650,7 @@ FitMeanVar.Seurat <- function(
     weight.mean = weight.mean,
     bins = bins,
     sample_per_bin = sample_per_bin,
+    key = key,
     verbose = verbose,
     ...
   )
@@ -784,13 +840,28 @@ FitMeanVar.data.frame <- function(
       return(subset)
     })
   ))
-  loess_fit <- loess(
-    formula = log1p(x = variance) ~ log_mean,
-    data = sampled_df,
-    span = loess.span
+  loess.span <- CheckLoessSpan(
+    x = sampled_df$log_mean,
+    span = loess.span,
+    verbose = verbose
   )
-  object$log.variance.expected <- predict(
-    object = loess_fit, newdata = object$log_mean
+  object$log.variance.expected <- tryCatch(
+    expr = {
+      loess_fit <- loess(
+        formula = log1p(x = variance) ~ log_mean,
+        data = sampled_df,
+        span = loess.span
+      )
+      predict(object = loess_fit, newdata = object$log_mean)
+    },
+    error = function(e) {
+      stop(
+        "Unable to fit the mean-variance relationship with loess.span = ",
+        signif(x = loess.span, digits = 3), ". Try increasing loess.span. ",
+        "Original error: ", conditionMessage(c = e),
+        call. = FALSE
+      )
+    }
   )
   object$variance.expected <- expm1(x = object$log.variance.expected)
   object$variance.residual <- log1p(x = object$variance) -
@@ -804,6 +875,49 @@ FitMeanVar.data.frame <- function(
   object$rank <- (weight.mean * object$mean.rank) +
     ((1 - weight.mean) * object$residual.rank)
   return(object)
+}
+
+# Ensure the loess span gives a well-defined local fit
+#
+# loess fits a local quadratic using the nearest floor(n * span) points. When
+# many features share the same mean (common for small datasets or sparse
+# features), a small span gives neighbourhoods containing a single distinct x
+# value, and the fit fails ("zero-width neighborhood"). This increases the span
+# so that every neighbourhood contains at least `min.points` points and more
+# points than the two largest groups of tied x values combined, which
+# guarantees at least three distinct x values per neighbourhood.
+#
+# @param x Numeric vector of predictor values used for the fit
+# @param span Requested span
+# @param min.points Minimum number of points in each neighbourhood
+# @param verbose Display a message when the span is increased
+#
+# @return The span to use
+CheckLoessSpan <- function(x, span, min.points = 10, verbose = TRUE) {
+  x <- x[is.finite(x = x)]
+  n <- length(x = x)
+  if (length(x = unique(x = x)) < 3) {
+    stop(
+      "Too few features with distinct mean values (",
+      length(x = unique(x = x)), ") to fit the mean-variance relationship. ",
+      "At least 3 are required.",
+      call. = FALSE
+    )
+  }
+  ties <- sort(x = as.vector(x = table(x)), decreasing = TRUE)
+  needed <- max(min.points, sum(head(x = ties, n = 2)) + 1)
+  min.span <- needed / n
+  if (span < min.span) {
+    if (verbose) {
+      message(
+        "Increasing loess.span from ", signif(x = span, digits = 3), " to ",
+        signif(x = min.span, digits = 3), " so that each local fit contains ",
+        "at least ", needed, " features"
+      )
+    }
+    span <- min.span
+  }
+  return(span)
 }
 
 #' @param assay Name of assay to use
@@ -1072,17 +1186,24 @@ PearsonResidualVar.Seurat <- function(
 #' @param assay Name of the assay containing a peak x cell matrix
 #' @param total.fragments Name of a metadata column containing the total number
 #' of sequenced fragments for each cell. This can be computed using the
-#' [CountFragments()] function.
+#' [CountFragments()] function. An error is raised if the column is not
+#' present. If the assay contains multiple counts layers (for example after
+#' splitting the assay), the in-peak counts are summed over all counts layers.
 #' @param col.name Name of column in metadata to store the FRiP information.
 #' @param verbose Display messages
 #'
 #' @importFrom Matrix colSums
-#' @importFrom SeuratObject LayerData AddMetaData
+#' @importFrom SeuratObject LayerData AddMetaData Layers
 #'
 #' @export
 #' @concept qc
 #' @return Returns a [SeuratObject::Seurat()] object
 #' @examples
+#' # count the total fragments for each cell and store them in the metadata
+#' fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+#' total <- CountFragments(fragments = fpath, verbose = FALSE)
+#' rownames(x = total) <- total$CB
+#' atac_small$fragments <- total[colnames(x = atac_small), "frequency_count"]
 #' FRiP(object = atac_small, assay = "peaks", total.fragments = "fragments")
 FRiP <- function(
   object,
@@ -1091,13 +1212,41 @@ FRiP <- function(
   col.name = "FRiP",
   verbose = TRUE
 ) {
+  md <- object[[]]
+  if (
+    length(x = total.fragments) != 1 ||
+      !(total.fragments %in% colnames(x = md))
+  ) {
+    stop(
+      "Column '", paste(total.fragments, collapse = ", "),
+      "' not found in the object metadata"
+    )
+  }
   if (verbose) {
     message("Calculating fraction of reads in peaks per cell")
   }
-  peak.data <- LayerData(object = object, assay = assay, layer = "counts")
-  total_fragments_cell <- object[[]][[total.fragments]]
-  peak.counts <- colSums(x = peak.data)
-  frip <- peak.counts / total_fragments_cell
+  # sum the in-peak counts over every counts layer, so that assays with split
+  # layers (for example after merging or split()) cover all cells
+  assay.data <- object[[assay]]
+  count.layers <- Layers(object = assay.data, search = "counts")
+  peak.counts <- unlist(x = lapply(
+    X = count.layers,
+    FUN = function(x) {
+      colSums(x = LayerData(object = assay.data, layer = x))
+    }
+  ))
+  # a cell may appear in more than one layer; sum its counts across layers
+  peak.counts <- tapply(
+    X = peak.counts, INDEX = names(x = peak.counts), FUN = sum
+  )
+  cells.use <- intersect(x = rownames(x = md), y = names(x = peak.counts))
+  # index both vectors by cell name so values are never recycled or misaligned
+  total_fragments_cell <- setNames(
+    object = md[[total.fragments]], nm = rownames(x = md)
+  )
+  frip <- as.vector(x = peak.counts[cells.use]) /
+    total_fragments_cell[cells.use]
+  names(x = frip) <- cells.use
   object <- AddMetaData(object = object, metadata = frip, col.name = col.name)
   return(object)
 }
@@ -1232,20 +1381,29 @@ RegionStats.Seurat <- function(
 
 #' @param method Which TF-IDF implementation to use. Choice of:
 #' \itemize{
-#'  \item{1}: The TF-IDF implementation used by Stuart & Butler et al. 2019
+#'  \item 1: The TF-IDF implementation used by Stuart & Butler et al. 2019
 #'  (\doi{10.1101/460147}). This computes
 #'  \eqn{\log(TF \times IDF)}.
-#'  \item{2}: The TF-IDF implementation used by Cusanovich & Hill
+#'  \item 2: The TF-IDF implementation used by Cusanovich & Hill
 #'  et al. 2018 (\doi{10.1016/j.cell.2018.06.052}). This
 #'  computes \eqn{TF \times (\log(IDF))}.
-#'  \item{3}: The log-TF method used by Andrew Hill.
+#'  \item 3: The log-TF method used by Andrew Hill.
 #'  This computes \eqn{\log(TF) \times \log(IDF)}.
-#'  \item{4}: The 10x Genomics method (no TF normalization). This computes
+#'  \item 4: The 10x Genomics method (no TF normalization). This computes
 #'  \eqn{IDF}.
 #' }
-#' @param scale.factor Which scale factor to use. Default is 10000.
-#' @param idf A precomputed IDF vector to use. If NULL, compute based on the
-#' input data matrix.
+#' @param scale.factor Which scale factor to use. Default is 10000. The scale
+#' factor is only used by methods 1 and 3 (where a log transformation is
+#' applied); it has no effect for methods 2 and 4.
+#' @param idf A precomputed IDF vector to use, with one value per feature (row)
+#' in the input matrix. This should be the raw inverse document frequency, i.e.
+#' the total number of cells divided by the total counts for each feature (0
+#' for features with no counts), as computed internally when `idf = NULL`. The
+#' same method-specific transformation is applied to a supplied IDF as to the
+#' internally computed one (for example \eqn{\log(1 + IDF)} for methods 2 and
+#' 3), so supplying the IDF computed from the input matrix reproduces the
+#' result obtained with `idf = NULL`. If NULL, compute based on the input data
+#' matrix.
 #' @param verbose Print progress
 #' @rdname RunTFIDF
 #' @importFrom Matrix colSums rowSums Diagonal tcrossprod
@@ -1292,8 +1450,7 @@ RunTFIDF.default <- function(
     }
   }
   if (!is.null(x = idf)) {
-    precomputed_idf <- TRUE
-    if (!inherits(x = idf, what = "numeric")) {
+    if (!is.numeric(x = idf)) {
       stop("idf parameter must be a numeric vector")
     }
     if (length(x = idf) != nrow(x = object)) {
@@ -1302,14 +1459,19 @@ RunTFIDF.default <- function(
         " number of rows in input matrix"
       )
     }
-    if (any(idf == 0)) {
-      stop("Supplied IDF values cannot be zero")
+    if (anyNA(x = idf) || any(!is.finite(x = idf)) || any(idf < 0)) {
+      stop("Supplied IDF values must be finite and non-negative")
     }
+    # a zero IDF is what is computed for a feature with no counts, so it is
+    # accepted, but an all-zero vector is almost certainly a mistake
+    if (all(idf == 0)) {
+      stop("Supplied IDF values cannot all be zero")
+    }
+    idf <- as.numeric(x = idf)
     if (verbose) {
       message("Using precomputed IDF vector")
     }
   } else {
-    precomputed_idf <- FALSE
     rsums <- rowSums(x = object)
     zero.count <- rsums == 0
     if (any(zero.count)) {
@@ -1319,15 +1481,14 @@ RunTFIDF.default <- function(
     idf[!zero.count] <- ncol(x = object) / rsums[!zero.count]
   }
 
+  # idf now holds the raw IDF (number of cells / feature total counts),
+  # whether supplied or computed. Apply the method-specific transform in the
+  # same way in both cases.
   if (method == 2) {
-    if (!precomputed_idf) {
-      idf <- log(1 + idf)
-    }
+    idf <- log(1 + idf)
   } else if (method == 3) {
     tf <- LogScaleMatrix(mat = tf, scale.factor = scale.factor)
-    if (!precomputed_idf) {
-      idf <- log(1 + idf)
-    }
+    idf <- log(1 + idf)
   }
   if (inherits(x = object, what = "IterableMatrix")) {
     norm.data <- BPCells::multiply_rows(mat = tf, vec = idf)

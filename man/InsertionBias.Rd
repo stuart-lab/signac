@@ -25,10 +25,16 @@ InsertionBias(object, ...)
 \item{...}{Arguments passed to other methods}
 
 \item{genome}{A \link[BSgenome:BSgenome-class]{BSgenome::BSgenome} object or any other object
-supported by \link[BSgenome:getSeq]{BSgenome::getSeq}. Do \code{showMethods("getSeq")} to get the list
-of all supported object types.}
+supported by \link[BSgenome:getSeq]{BSgenome::getSeq} with a \code{GRanges} and with known sequence
+lengths (\link[Seqinfo:seqlengths]{Seqinfo::seqlengths}), such as an \link[Rsamtools:FaFile]{Rsamtools::FaFile} for an
+indexed FASTA file. Do \code{showMethods("getSeq")} to get the list of all
+supported object types.}
 
-\item{region}{Genomic region to use when assessing bias.}
+\item{region}{Genomic region to use when assessing bias. Tn5 insertions in
+this region are counted for each hexamer and normalized by the hexamer
+frequency of the whole chromosome(s) the region lies on. Every one of the
+4096 hexamers must be observed at least once among the insertions in the
+region, otherwise an error is raised.}
 
 \item{verbose}{Display messages}
 

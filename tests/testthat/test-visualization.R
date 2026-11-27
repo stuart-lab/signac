@@ -168,6 +168,23 @@ test_that("PeakPlot returns plot when no peaks in region", {
   expect_s3_class(p, "ggplot")
 })
 
+test_that("PeakPlot does not warn for a region on a sequence without peaks", {
+  # chr2 is not among the peak sequence levels
+  expect_false("chr2" %in% seqlevels(granges(atac_small)))
+  expect_no_warning(p <- PeakPlot(atac_small, region = "chr2:1-100"))
+  expect_equal(nrow(p$data), 0)
+})
+
+test_that("AnnotationPlot clips exons to the plotted region", {
+  region <- "chr1:940000-950000"
+  p <- AnnotationPlot(object = atac_small, region = region)
+  exons <- p$layers[[1]]$data
+  expect_gt(nrow(exons), 0)
+  expect_true(all(exons$start >= 940000 & exons$end <= 950000))
+  # exons outside the x-axis limits would be dropped with a warning on drawing
+  expect_no_warning(ggplot2::ggplotGrob(p))
+})
+
 test_that("PeakPlot group.by works with custom peaks", {
   pk <- GRanges("chr1", IRanges(c(750000, 760000), c(750500, 760500)))
   pk$category <- c("A", "B")
@@ -509,11 +526,20 @@ test_that("CoveragePlot with scale.factor", {
 
 test_that("CoveragePlot with peaks.group.by", {
   obj <- setup_obj()
-  p <- CoveragePlot(
-    object = obj, region = "chr1:710000-780000",
-    annotation = FALSE, peaks = TRUE, peaks.group.by = "count"
+  # GC.percent is a feature metadata column, so peaks are coloured by it
+  # rather than falling back with a "not found" warning
+  expect_no_warning(
+    p <- CoveragePlot(
+      object = obj, region = "chr1:710000-780000",
+      annotation = FALSE, peaks = TRUE, peaks.group.by = "GC.percent"
+    ),
+    message = "grouping variable not found"
   )
   expect_true(inherits(p, "ggplot") || inherits(p, "patchwork"))
+  # the peak track is the last track and maps colour to GC.percent
+  peak.track <- p$patches$plots[[1]]
+  expect_true("GC.percent" %in% colnames(peak.track$data))
+  expect_equal(rlang::as_label(peak.track$mapping$colour), "GC.percent")
 })
 
 test_that("CoveragePlot with ranges.group.by", {
@@ -973,4 +999,318 @@ test_that("CoveragePlot aligns the expression plot with the coverage track", {
     annotation = FALSE, peaks = FALSE
   )
   expect_equal(seen, 1)
+})
+
+# Regression tests -------------------------------------------------------------
+
+# Seurat object with an extra cell that is present in the RNA assay but not in
+# the chromatin assay
+setup_extra_cell_obj <- function() {
+  obj <- setup_obj()
+  rna <- LayerData(object = obj, assay = "RNA", layer = "counts")
+  rna <- cbind(rna, extra_cell = rna[, 1])
+  new <- CreateSeuratObject(counts = rna, assay = "RNA")
+  new[["peaks"]] <- obj[["peaks"]]
+  md <- obj[[]]
+  new$cluster <- c(as.character(md$cluster), "extra")
+  new$nCount_peaks <- c(md$nCount_peaks, NA)
+  Idents(new) <- "cluster"
+  DefaultAssay(new) <- "peaks"
+  new
+}
+
+test_that("CoveragePlot handles cells outside the chromatin assay", {
+  obj <- setup_extra_cell_obj()
+  expect_gt(ncol(obj), ncol(obj[["peaks"]]))
+  # active identities are carried across the rebuilt object
+  p <- CoveragePlot(
+    object = obj, region = "chr1:780000-790000",
+    annotation = FALSE, peaks = FALSE
+  )
+  expect_setequal(as.character(unique(p$data$group)), c("1", "2"))
+  # idents refer to the active identities
+  p <- CoveragePlot(
+    object = obj, region = "chr1:780000-790000",
+    annotation = FALSE, peaks = FALSE, idents = "1"
+  )
+  expect_equal(as.character(unique(p$data$group)), "1")
+  # explicit cells, including one not in the chromatin assay
+  p <- CoveragePlot(
+    object = obj, region = "chr1:780000-790000",
+    annotation = FALSE, peaks = FALSE,
+    cells = c(head(colnames(obj[["peaks"]]), 20), "extra_cell")
+  )
+  expect_false(anyNA(p$data$group))
+  expect_false("SeuratProject" %in% as.character(p$data$group))
+  # group.by still works
+  p <- CoveragePlot(
+    object = obj, region = "chr1:780000-790000",
+    annotation = FALSE, peaks = FALSE, group.by = "cluster"
+  )
+  expect_setequal(as.character(unique(p$data$group)), c("1", "2"))
+  # the extra cell is never passed to CutMatrix
+  seen.cells <- NULL
+  real.cutmatrix <- CutMatrix
+  local_mocked_bindings(
+    CutMatrix = function(object, region, assay = NULL, cells = NULL,
+                         verbose = TRUE) {
+      seen.cells <<- cells
+      real.cutmatrix(
+        object = object, region = region, assay = assay, cells = cells,
+        verbose = verbose
+      )
+    }
+  )
+  CoveragePlot(
+    object = obj, region = "chr1:780000-790000",
+    annotation = FALSE, peaks = FALSE
+  )
+  expect_setequal(seen.cells, colnames(obj[["peaks"]]))
+})
+
+test_that("RegionHeatmap and RegionPlot reuse the RegionMatrix flanks", {
+  obj <- setup_obj()
+  rm <- RegionMatrix(
+    object = obj, regions = head(granges(obj), 20),
+    upstream = 100, downstream = 100, verbose = FALSE
+  )
+  # defaults reuse the stored flanks rather than 3000 bp
+  p <- RegionHeatmap(object = rm)
+  expect_s3_class(ggplot2::ggplot_build(p[[1]]), "ggplot_built")
+  expect_true(all(p[[1]]$data$bin >= -100 & p[[1]]$data$bin <= 100))
+  # default window (200 / 30, rounded) gives bins of 7 bases
+  expect_equal(diff(sort(unique(p[[1]]$data$bin)))[[1]], 7)
+  # RegionPlot default window would be 200 / 500 = 0.4: at least one base
+  p <- RegionPlot(object = rm)
+  expect_s3_class(ggplot2::ggplot_build(p), "ggplot_built")
+  expect_equal(range(p$data$bin), c(-100, 100))
+  # smaller flanks are allowed
+  p <- RegionHeatmap(object = rm, upstream = 50, downstream = 50)
+  expect_true(all(p[[1]]$data$bin >= -50 & p[[1]]$data$bin <= 50))
+  p <- RegionPlot(object = rm, upstream = 50, downstream = 20, window = 1)
+  expect_equal(range(p$data$bin), c(-50, 20))
+  # flanks larger than those stored give a clear error
+  expect_error(
+    RegionHeatmap(object = rm, upstream = 3000, downstream = 3000),
+    regexp = "larger than the upstream region stored by RegionMatrix"
+  )
+  expect_error(
+    RegionPlot(object = rm, downstream = 500),
+    regexp = "larger than the downstream region stored by RegionMatrix"
+  )
+  # zero flanks are accepted and give a single bin at the region anchor
+  p <- RegionHeatmap(object = rm, upstream = 0, downstream = 0)
+  expect_equal(unique(p[[1]]$data$bin), 0)
+  expect_s3_class(ggplot2::ggplot_build(p[[1]]), "ggplot_built")
+  p <- RegionPlot(object = rm, upstream = 0, downstream = 0)
+  expect_equal(unique(p$data$bin), 0)
+  expect_error(RegionPlot(object = rm, upstream = NA), "non-negative")
+  expect_error(RegionHeatmap(object = rm, downstream = -1), "non-negative")
+})
+
+test_that("CoveragePlot show.bulk renders with multiple assays", {
+  obj <- setup_obj()
+  # copying the assay reuses its key, which SeuratObject renames with a warning
+  suppressWarnings(obj[["peaks2"]] <- obj[["peaks"]])
+  obj$nCount_peaks2 <- obj$nCount_peaks
+  for (split in c(FALSE, TRUE)) {
+    p <- CoveragePlot(
+      object = obj, region = "chr1:780000-790000",
+      assay = list("peaks", "peaks2"), show.bulk = TRUE,
+      split.assays = split, annotation = FALSE, peaks = TRUE
+    )
+    # the bulk track is the second track and is filled by assay
+    bulk <- p$patches$plots[[1]]$patches$plots[[2]]
+    expect_s3_class(ggplot2::ggplot_build(bulk), "ggplot_built")
+    expect_s3_class(patchwork::patchworkGrob(p), "gtable")
+  }
+  # a single assay keeps the grey bulk track
+  p <- CoveragePlot(
+    object = obj, region = "chr1:780000-790000",
+    show.bulk = TRUE, annotation = FALSE, peaks = TRUE
+  )
+  built <- ggplot2::ggplot_build(p$patches$plots[[1]]$patches$plots[[2]])
+  expect_equal(unique(built$data[[1]]$fill), "grey")
+})
+
+test_that("MultiCoveragePlot counts the tracks that were produced", {
+  obj <- setup_obj()
+  counts <- LayerData(object = obj, assay = "peaks", layer = "counts")
+  obj[["chrom"]] <- CreateChromatinAssay5(
+    counts = counts,
+    fragments = Fragments(object = obj[["peaks"]]),
+    annotation = Annotation(object = obj[["peaks"]]),
+    verbose = FALSE
+  )
+  obj$nCount_chrom <- obj$nCount_peaks
+  expect_false(inherits(obj[["chrom"]], "GRangesAssay"))
+  regions <- list("chr1:940000-950000", "chr1:684000-688000")
+  # peaks requested but not produced for a plain ChromatinAssay5
+  p <- MultiCoveragePlot(
+    object = obj, regions = regions, assay = "chrom",
+    annotation = TRUE, peaks = TRUE
+  )
+  expect_s3_class(patchwork::patchworkGrob(p), "gtable")
+  p <- MultiCoveragePlot(
+    object = obj, regions = regions, assay = "chrom",
+    annotation = FALSE, peaks = TRUE
+  )
+  expect_s3_class(patchwork::patchworkGrob(p), "gtable")
+})
+
+test_that("CombineTracks returns NULL when no plots are left", {
+  expect_null(CombineTracks(plotlist = list(NULL, NULL)))
+  expect_null(CombineTracks(plotlist = list(NULL), heights = 1))
+  expect_null(CombineTracks(plotlist = list()))
+})
+
+test_that("Coverage plots cope with bigWig tracks that cannot be created", {
+  obj <- setup_obj()
+  # BigwigTrack returns NULL on Windows or without rtracklayer
+  local_mocked_bindings(BigwigTrack = function(...) NULL)
+  p <- CoveragePlot(
+    object = obj, region = "chr1:940000-950000",
+    annotation = TRUE, peaks = FALSE,
+    bigwig = list(a = "a.bw", b = "b.bw"), bigwig.type = c("line", "coverage")
+  )
+  expect_s3_class(patchwork::patchworkGrob(p), "gtable")
+  p <- MultiCoveragePlot(
+    object = obj, regions = list("chr1:940000-950000", "chr1:684000-688000"),
+    annotation = TRUE, peaks = TRUE, bigwig = list(a = "a.bw")
+  )
+  expect_s3_class(patchwork::patchworkGrob(p), "gtable")
+})
+
+test_that("MultiCoveragePlot finds the bigWig track that was produced", {
+  obj <- setup_obj()
+  local_mocked_bindings(
+    BigwigTrack = function(region, bigwig, ...) {
+      df <- data.frame(
+        position = start(region) + 0:9, score = 1:10, bw = names(bigwig)[[1]]
+      )
+      ggplot(df, aes(x = position, y = score)) + geom_line()
+    }
+  )
+  regions <- list("chr1:940000-950000", "chr1:684000-688000")
+  for (bulk in c(FALSE, TRUE)) {
+    p <- MultiCoveragePlot(
+      object = obj, regions = regions, annotation = FALSE, peaks = FALSE,
+      show.bulk = bulk, bigwig = list(a = "a.bw")
+    )
+    # the bigWig track is the last track of each region and gets the range
+    # as its subtitle
+    first <- p$patches$plots[[1]]
+    expect_match(first$labels$subtitle, "score range")
+    expect_s3_class(patchwork::patchworkGrob(p), "gtable")
+  }
+  # bigWig track followed by other tracks
+  p <- MultiCoveragePlot(
+    object = obj, regions = regions, annotation = TRUE, peaks = TRUE,
+    show.bulk = TRUE, bigwig = list(a = "a.bw")
+  )
+  first <- p$patches$plots[[1]]
+  expect_match(first$patches$plots[[3]]$labels$subtitle, "score range")
+})
+
+test_that("CoveragePlot passes expression.layer to ExpressionPlot", {
+  obj <- setup_obj()
+  # no deprecated arguments are used by the expression track: soft
+  # deprecations are otherwise silent unless called directly, so make every
+  # lifecycle deprecation an error
+  local({
+    withr::local_options(lifecycle_verbosity = "error")
+    expect_no_error(
+      CoveragePlot(
+        object = obj, region = "chr1:780000-790000", features = "GYG2",
+        annotation = FALSE, peaks = FALSE
+      )
+    )
+  })
+  seen <- list()
+  real.expressionplot <- ExpressionPlot
+  local_mocked_bindings(
+    ExpressionPlot = function(...) {
+      seen <<- list(...)
+      real.expressionplot(...)
+    }
+  )
+  CoveragePlot(
+    object = obj, region = "chr1:780000-790000", features = "GYG2",
+    expression.layer = "counts", annotation = FALSE, peaks = FALSE
+  )
+  expect_equal(seen$layer, "counts")
+  expect_null(seen$slot)
+  # expression.slot is a deprecated alias for expression.layer
+  expect_warning(
+    CoveragePlot(
+      object = obj, region = "chr1:780000-790000", features = "GYG2",
+      expression.slot = "counts", annotation = FALSE, peaks = FALSE
+    ),
+    class = "lifecycle_warning_deprecated"
+  )
+  expect_equal(seen$layer, "counts")
+})
+
+test_that("ComputeTile does not use an external vector in tidyselect", {
+  obj <- setup_obj()
+  cm <- CutMatrix(
+    object = obj, region = GRanges("chr1:713500-714500"), verbose = FALSE
+  )
+  groups <- Idents(obj)
+  # tidyselect soft-deprecates external vectors; make deprecations errors so
+  # that the check does not depend on where the call comes from
+  withr::local_options(lifecycle_verbosity = "error")
+  expect_no_error(
+    df <- ComputeTile(cutmatrix = cm, groups = groups, window = 100, n = 5)
+  )
+  expect_true(all(df$name %in% rownames(cm)))
+})
+
+test_that("Coverage plots accept bigwig.type as a list", {
+  obj <- setup_obj()
+  seen.types <- c()
+  local_mocked_bindings(
+    BigwigTrack = function(region, bigwig, type = "coverage", ...) {
+      seen.types <<- c(seen.types, type)
+      df <- data.frame(
+        position = start(region) + 0:9, score = 1:10, bw = names(bigwig)[[1]]
+      )
+      ggplot(df, aes(x = position, y = score)) + geom_line()
+    }
+  )
+  # bigwig.type is documented as a single value or a list of values
+  p <- CoveragePlot(
+    object = obj, region = "chr1:940000-950000",
+    annotation = FALSE, peaks = FALSE,
+    bigwig = list(a = "a.bw", b = "b.bw", c = "c.bw"),
+    bigwig.type = list("line", "coverage", "line")
+  )
+  expect_equal(seen.types, c("line", "coverage"))
+  expect_s3_class(patchwork::patchworkGrob(p), "gtable")
+  # coverage track followed by one combined bigWig track; the combined bigWig
+  # track has one height per type in order of appearance (2 line, 1 coverage)
+  inner <- p$patches$plots[[1]]
+  bw.tracks <- inner$patches$plots[[2]]
+  expect_equal(bw.tracks$patches$layout$heights, c(2, 1))
+  p <- MultiCoveragePlot(
+    object = obj, regions = list("chr1:940000-950000", "chr1:684000-688000"),
+    annotation = TRUE, peaks = TRUE,
+    bigwig = list(a = "a.bw", b = "b.bw"),
+    bigwig.type = list("line", "coverage")
+  )
+  expect_s3_class(patchwork::patchworkGrob(p), "gtable")
+})
+
+test_that("MultiCoveragePlot ignores an empty link key", {
+  obj <- setup_obj()
+  # the key is present but holds no links, so no link track is produced and
+  # the link colour scale must not be added to the annotation track
+  Links(obj)[["linkpeaks"]] <- InteractionSet::GInteractions()
+  for (pk in c(TRUE, FALSE)) {
+    p <- MultiCoveragePlot(
+      object = obj, regions = list("chr1:940000-950000", "chr1:684000-688000"),
+      annotation = TRUE, peaks = pk
+    )
+    expect_s3_class(patchwork::patchworkGrob(p), "gtable")
+  }
 })
