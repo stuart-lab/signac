@@ -21,6 +21,9 @@ RunSVD(object, ...)
   scale.max = NULL,
   verbose = TRUE,
   tol = 1e-05,
+  materialize = FALSE,
+  materialize.dir = NULL,
+  overwrite = FALSE,
   ...
 )
 
@@ -102,6 +105,14 @@ Default (NULL) is no clipping.}
 
 \item{tol}{Tolerance (tol) parameter for \code{\link[RSpectra:svds]{RSpectra::svds()}}.
 Larger values speed up convergence due to greater amount of allowed error.}
+
+\item{materialize}{Write on-disk BPCells matrix to a new file before
+running SVD. Default is FALSE.}
+
+\item{materialize.dir}{Directory to write the matrix to. Default (NULL) is a
+temporary directory that is deleted after the SVD.}
+
+\item{overwrite}{Overwrite \code{materialize.dir} if it exists. Default is FALSE.}
 
 \item{layer}{Name of layer to use.}
 

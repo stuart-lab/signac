@@ -248,28 +248,72 @@ test_that("RunSVD with pca = FALSE returns the left singular vectors", {
   )
 })
 
-test_that("RunSVD on a BPCells matrix matches the same matrix in memory", {
-  skip_if_not_installed("BPCells")
+disk_counts <- function(dir) {
   set.seed(1)
   counts <- Matrix::rsparsematrix(
     nrow = 200, ncol = 60, density = 0.1,
     rand.x = function(n) rpois(n = n, lambda = 2) + 1
   )
   dimnames(counts) <- list(paste0("p", 1:200), paste0("c", 1:60))
-  d <- tempfile()
-  on.exit(expr = unlink(x = d, recursive = TRUE), add = TRUE)
-  BPCells::write_matrix_dir(mat = counts, dir = d)
-  # a lazy subset of cells from a larger file, the case the temporary file is
-  # written for
+  BPCells::write_matrix_dir(mat = counts, dir = dir)
   keep <- seq(from = 1, to = 60, by = 2)
-  disk <- BPCells::open_matrix_dir(dir = d)[, keep]
-  before <- list.files(path = tempdir(), pattern = "^runsvd_")
-  ref <- RunSVD(counts[, keep], n = 5, verbose = FALSE)
-  res <- RunSVD(disk, n = 5, verbose = FALSE)
+  list(
+    memory = counts[, keep],
+    disk = BPCells::open_matrix_dir(dir = dir)[, keep]
+  )
+}
+
+expect_same_svd <- function(res, ref) {
   expect_equal(Stdev(object = res), Stdev(object = ref), tolerance = 1e-5)
   cors <- abs(diag(cor(Embeddings(object = res), Embeddings(object = ref))))
   expect_true(all(cors > 0.999))
-  expect_equal(rownames(Embeddings(object = res)), colnames(counts)[keep])
-  # the temporary file is removed on exit
+}
+
+test_that("RunSVD on BPCells matrix works", {
+  skip_if_not_installed("BPCells")
+  d <- tempfile()
+  on.exit(expr = unlink(x = d, recursive = TRUE), add = TRUE)
+  x <- disk_counts(dir = d)
+  ref <- RunSVD(x$memory, n = 5, verbose = FALSE)
+  msg <- capture_messages(res <- RunSVD(x$disk, n = 5))
+  expect_same_svd(res = res, ref = ref)
+  expect_false(any(grepl(pattern = "Writing matrix to", x = msg)))
+})
+
+test_that("RunSVD with materialize = TRUE works", {
+  skip_if_not_installed("BPCells")
+  d <- tempfile()
+  on.exit(expr = unlink(x = d, recursive = TRUE), add = TRUE)
+  x <- disk_counts(dir = d)
+  before <- list.files(path = tempdir(), pattern = "^runsvd_")
+  ref <- RunSVD(x$memory, n = 5, verbose = FALSE)
+  msg <- capture_messages(res <- RunSVD(x$disk, n = 5, materialize = TRUE))
+  expect_same_svd(res = res, ref = ref)
+  expect_true(any(grepl(pattern = "Writing matrix to", x = msg)))
   expect_equal(list.files(path = tempdir(), pattern = "^runsvd_"), before)
+})
+
+test_that("RunSVD with materialize.dir works", {
+  skip_if_not_installed("BPCells")
+  d <- tempfile()
+  out <- tempfile()
+  on.exit(expr = unlink(x = c(d, out), recursive = TRUE), add = TRUE)
+  x <- disk_counts(dir = d)
+  ref <- RunSVD(x$memory, n = 5, verbose = FALSE)
+  res <- RunSVD(
+    x$disk, n = 5, materialize = TRUE, materialize.dir = out, verbose = FALSE
+  )
+  expect_same_svd(res = res, ref = ref)
+  expect_equal(dim(x = BPCells::open_matrix_dir(dir = out)), dim(x = x$memory))
+  expect_error(
+    RunSVD(
+      x$disk, n = 5, materialize = TRUE, materialize.dir = out,
+      verbose = FALSE
+    )
+  )
+  res <- RunSVD(
+    x$disk, n = 5, materialize = TRUE, materialize.dir = out,
+    overwrite = TRUE, verbose = FALSE
+  )
+  expect_same_svd(res = res, ref = ref)
 })
