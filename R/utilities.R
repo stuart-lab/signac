@@ -24,7 +24,7 @@ NULL
 #'
 #' @importFrom fastmatch fmatch
 #' @importFrom Matrix sparseMatrix
-#' @importFrom SeuratObject DefaultAssay LayerData AddMetaData DefaultLayer
+#' @importFrom SeuratObject DefaultAssay LayerData AddMetaData
 #'
 #' @export
 #' @concept utilities
@@ -41,13 +41,33 @@ AddChromatinModule <- function(
   if (!inherits(x = object[[assay]], what = "GRangesAssay")) {
     stop("The requested assay is not a GRangesAssay")
   }
-  layer <- layer %||% DefaultLayer(object = object[[assay]])
 
-  # first find index of each feature
-  feat.idx <- sapply(X = features, FUN = fmatch, rownames(x = object[[assay]]))
-  j <- sapply(X = seq_along(along.with = features), FUN = function(x) {
-    rep(x = x, length(x = features[[x]]))
-  })
+  features <- lapply(X = features, FUN = unique)
+  feat.idx <- lapply(
+    X = features,
+    FUN = fmatch,
+    table = rownames(x = object[[assay]])
+  )
+  has.missing <- vapply(X = feat.idx, FUN = anyNA, FUN.VALUE = logical(1L))
+  if (any(has.missing)) {
+    warning(
+      "Some features are not present in the ", assay, " assay and were ",
+      "removed from modules: ",
+      paste(names(x = features)[has.missing], collapse = ", "),
+      call. = FALSE,
+      immediate. = TRUE
+    )
+  }
+  feat.idx <- lapply(X = feat.idx, FUN = function(x) x[!is.na(x = x)])
+  n.found <- lengths(x = feat.idx)
+  if (any(n.found == 0)) {
+    stop(
+      "No features found in the ", assay, " assay for module(s): ",
+      paste(names(x = features)[n.found == 0], collapse = ", "),
+      call. = FALSE
+    )
+  }
+  j <- rep(x = seq_along(along.with = feat.idx), times = n.found)
 
   # construct sparse matrix with features
   mat <- sparseMatrix(
@@ -136,7 +156,7 @@ AverageCounts <- function(
 #' for the peak to be called accessible
 #' @export
 #' @concept utilities
-#' @importFrom SeuratObject WhichCells DefaultAssay LayerData DefaultLayer
+#' @importFrom SeuratObject WhichCells DefaultAssay
 #' @importFrom Matrix rowSums
 #' @return Returns a vector of peak names
 AccessiblePeaks <- function(
@@ -148,14 +168,14 @@ AccessiblePeaks <- function(
   min.cells = 10
 ) {
   assay <- assay %||% DefaultAssay(object = object)
-  layer <- layer %||% DefaultLayer(object = object[[assay]])
   cells <- cells %||% WhichCells(object, idents = idents)
-  open.peaks <- LayerData(
-    object = object,
-    assay = assay,
-    layer = layer
-  )[, cells]
-  peaks <- names(x = which(x = rowSums(x = open.peaks > 0) >= min.cells))
+  n.open <- SumOverLayers(
+    object = object[[assay]],
+    layer = layer,
+    cells = cells,
+    FUN = function(mat, cells) rowSums(x = mat > 0)
+  )[, 1]
+  peaks <- names(x = n.open)[n.open >= min.cells]
   return(peaks)
 }
 
@@ -240,7 +260,7 @@ SortIdents <- function(
   }
   if (is.null(x = label)) {
     cell_types <- Idents(object = object)
-    uniq_cell_types <- unique(x = cell_types)
+    uniq_cell_types <- unique(x = cell_types[!is.na(x = cell_types)])
   } else {
     if (length(x = label) > 1) {
       stop("Label must be a single character vector or NULL")
@@ -248,8 +268,8 @@ SortIdents <- function(
     if (!(label %in% colnames(x = object[[]]))) {
       stop("Requested metadata '", label, "' not present in object")
     }
-    cell_types <- object[[label]]
-    uniq_cell_types <- unique(x = cell_types[, 1])
+    cell_types <- object[[label]][, 1]
+    uniq_cell_types <- unique(x = cell_types[!is.na(x = cell_types)])
   }
 
   if (length(x = uniq_cell_types) / ncol(x = object) > 0.7) {
@@ -317,19 +337,19 @@ AverageCountMatrix <- function(
   idents = NULL
 ) {
   assay <- assay %||% DefaultAssay(object = object)
-  if (!(layer %in% Layers(object = object[[assay]]))) {
-    stop("Requested layer is not present in ", assay)
-  }
-  countmatrix <- LayerData(object = object, assay = assay, layer = layer)
   ident.matrix <- BinaryIdentMatrix(
     object = object,
     group.by = group.by,
     idents = idents
   )
-  if (!is.null(x = idents)) {
-    countmatrix <- countmatrix[, colnames(x = ident.matrix), drop = FALSE]
-  }
-  collapsed.counts <- countmatrix %*% as.matrix(x = t(x = ident.matrix))
+  collapsed.counts <- SumOverLayers(
+    object = object[[assay]],
+    layer = layer,
+    cells = colnames(x = ident.matrix),
+    FUN = function(mat, cells) {
+      mat %*% as.matrix(x = t(x = ident.matrix[, cells, drop = FALSE]))
+    }
+  )
   avg.counts <- tcrossprod(
     x = collapsed.counts,
     y = Diagonal(x = 1 / rowSums(x = ident.matrix))
@@ -347,6 +367,18 @@ BinaryIdentMatrix <- function(object, group.by = NULL, idents = NULL) {
     group.by = group.by,
     idents = idents
   )
+  na.group <- is.na(x = group.idents)
+  if (any(na.group)) {
+    warning(
+      "Removing ", sum(na.group), " cells with an NA group label",
+      call. = FALSE,
+      immediate. = TRUE
+    )
+    group.idents <- group.idents[!na.group]
+  }
+  if (length(x = group.idents) == 0) {
+    stop("No cells with a group label", call. = FALSE)
+  }
   cell.idx <- seq_along(along.with = names(x = group.idents))
   unique.groups <- as.character(x = unique(x = group.idents))
   ident.idx <- seq_along(along.with = unique.groups)
@@ -473,11 +505,13 @@ GetGRangesFromEnsDb <- function(
 #'
 #' Get the TSS positions from a set of genomic ranges containing gene positions.
 #' Ranges can contain exons, introns, UTRs, etc, rather than the whole
-#' transcript. Only protein coding gene biotypes are included in output.
+#' transcript. By default, only protein coding gene biotypes are included in
+#' the output.
 #'
 #' @param ranges A GRanges object containing gene annotations.
-#' @param biotypes Gene biotypes to include. If NULL, use all biotypes in the
-#' supplied gene annotation.
+#' @param biotypes Gene biotypes to include, matched against the `gene_biotype`
+#' (or GENCODE `gene_type`) column. If NULL, use all biotypes in the supplied
+#' gene annotation.
 #' @importFrom GenomicRanges resize
 #' @importFrom S4Vectors mcols
 #' @export
@@ -486,11 +520,17 @@ GetTSSPositions <- function(ranges, biotypes = "protein_coding") {
   if (is.null(x = ranges)) {
     stop("No genomic ranges provided")
   }
-  if (!("gene_biotype" %in% colnames(x = mcols(x = ranges)))) {
-    stop("Gene annotation does not contain gene_biotype information")
-  }
   if (!is.null(x = biotypes)) {
-    ranges <- ranges[ranges$gene_biotype %in% biotypes]
+    annot.cols <- colnames(x = mcols(x = ranges))
+    if ("gene_biotype" %in% annot.cols) {
+      gene.biotypes <- ranges$gene_biotype
+    } else if ("gene_type" %in% annot.cols) {
+      # gencode annotations store the biotype as gene_type
+      gene.biotypes <- ranges$gene_type
+    } else {
+      stop("Gene annotation does not contain gene_biotype information")
+    }
+    ranges <- ranges[gene.biotypes %in% biotypes]
   }
   gene.ranges <- GetGeneRanges(ranges = ranges)
   # shrink to TSS position
@@ -605,8 +645,10 @@ GetCellsInRegion <- function(tabix, region, cells = NULL) {
 
 #' Get gene coordinates
 #'
-#' Extract the coordinates of the longest transcript for a gene stored in the
-#' annotations within an object.
+#' Extract the genomic range spanned by all annotated features (for example,
+#' transcripts and exons) of a gene stored in the annotations within an object.
+#' If the gene name is annotated on more than one chromosome, only the first
+#' chromosome is used, with a warning.
 #'
 #' @param object A Seurat object
 #' @param gene Name of a gene to extract
@@ -635,6 +677,17 @@ LookupGeneCoords <- function(object, gene, assay = NULL) {
   if (length(x = annot.sub) == 0) {
     return(NULL)
   } else {
+    # e.g. pseudoautosomal genes are annotated on both X and Y
+    annot.chr <- as.character(x = seqnames(x = annot.sub))
+    gene.chr <- unique(x = annot.chr)
+    if (length(x = gene.chr) > 1) {
+      warning(
+        gene, " is annotated on more than one chromosome (",
+        paste(gene.chr, collapse = ", "), "). Using ", gene.chr[[1]],
+        call. = FALSE
+      )
+      annot.sub <- annot.sub[annot.chr == gene.chr[[1]]]
+    }
     gr <- GRanges(
       seqnames = as.character(x = seqnames(x = annot.sub))[[1]],
       ranges = IRanges(
@@ -658,6 +711,10 @@ LookupGeneCoords <- function(object, gene, assay = NULL) {
 #' region is then assigned to its nearest query region in this decorrelated
 #' space, using Euclidean distance.
 #'
+#' Ties between equally close regions (common for fixed-width peaks with
+#' identical GC content) are broken at random using `random.seed`, without
+#' changing the global random number generator state.
+#'
 #' @param meta.feature A dataframe containing DNA sequence information for
 #' features to choose from
 #' @param query.feature A dataframe containing DNA sequence information for
@@ -666,6 +723,8 @@ LookupGeneCoords <- function(object, gene, assay = NULL) {
 #' @param features.match Which features of the query to match when selecting a
 #' set of regions. A vector of column names present in the feature metadata can
 #' be supplied to match multiple characteristics at once. Default is GC content.
+#' @param random.seed Random seed used to break ties between equally close
+#' regions.
 #' @param verbose Display messages
 #' @param ... Arguments passed to other functions
 #' @return Returns a character vector
@@ -684,12 +743,14 @@ LookupGeneCoords <- function(object, gene, assay = NULL) {
 #'   features.match = "GC.percent",
 #'   n = 10
 #' )
-#' @importFrom stats var
+#' @importFrom stats var runif
+#' @importFrom withr with_seed
 MatchRegionStats <- function(
   meta.feature,
   query.feature,
   features.match = c("GC.percent"),
   n = 10000,
+  random.seed = 1234,
   verbose = TRUE,
   ...
 ) {
@@ -702,6 +763,7 @@ MatchRegionStats <- function(
   if (length(x = features.match) == 0) {
     stop("Must supply at least one sequence characteristic to match")
   }
+  features.match <- unique(x = features.match)
 
   missing.q <- features.match[
     !(features.match %in% colnames(x = query.feature))
@@ -764,7 +826,19 @@ MatchRegionStats <- function(
     trans_qf <- q_mat
   } else {
     cov_mat <- cov(x = mat)
-    chol_cov_mat <- chol(x = cov_mat)
+    # chol() fails when a feature is a linear combination of the others
+    chol_cov_mat <- tryCatch(
+      expr = chol(x = cov_mat),
+      error = function(e) {
+        stop(
+          "Cannot decorrelate the features in features.match (",
+          paste(features.match, collapse = ", "), "): at least one feature ",
+          "is a linear combination of the others, for example an identical ",
+          "column. Remove redundant features from features.match.",
+          call. = FALSE
+        )
+      }
+    )
     trans_mf <- t(x = forwardsolve(l = t(x = chol_cov_mat), t(x = mat)))
     trans_qf <- t(x = forwardsolve(l = t(x = chol_cov_mat), t(x = q_mat)))
   }
@@ -786,31 +860,82 @@ MatchRegionStats <- function(
   n_bg <- nrow(x = trans_mf)
   n_q <- nrow(x = trans_qf)
   sq_q <- rowSums(x = trans_qf^2)
-  min_dists <- numeric(length = n_bg)
-  nearest_q <- integer(length = n_bg)
+  # distances within a relative tolerance of 1e-8 (scaled by the squared norms
+  # involved) are treated as ties
+  max_sq_q <- max(sq_q)
 
-  # process in chunks to limit memory usage
-  chunk_size <- max(1L, as.integer(x = floor(x = 1e8 / n_q)))
-  n_chunks <- ceiling(x = n_bg / chunk_size)
+  # draw only what is needed: LinkPeaks calls this once per peak
+  rand <- with_seed(seed = random.seed, code = list(
+    tie = if (n_q > 1) runif(n = n_bg),
+    order = runif(n = n_bg),
+    round = if (n_q > 1) runif(n = n_bg)
+  ))
 
-  for (ch in seq_len(length.out = n_chunks)) {
-    idx_start <- (ch - 1L) * chunk_size + 1L
-    idx_end <- min(ch * chunk_size, n_bg)
-    chunk_idx <- idx_start:idx_end
-    bg_chunk <- trans_mf[chunk_idx, , drop = FALSE]
-    sq_bg <- rowSums(x = bg_chunk^2)
-    cross <- bg_chunk %*% t(x = trans_qf)
-    # squared Euclidean distance: ||bg - q||^2 = ||bg||^2 + ||q||^2 - 2*bg'q
-    dist_mat <- outer(X = sq_bg, Y = sq_q, FUN = "+") - 2 * cross
-    nearest <- max.col(m = -dist_mat, ties.method = "first")
-    nearest_q[chunk_idx] <- nearest
-    min_dists[chunk_idx] <- dist_mat[
-      cbind(seq_len(length.out = nrow(x = dist_mat)), nearest)
-    ]
+  if (ncol(x = trans_qf) == 1) {
+    # single feature: search the sorted query values rather than computing
+    # every distance
+    q <- trans_qf[, 1]
+    x <- trans_mf[, 1]
+    q_order <- order(q)
+    q_sorted <- q[q_order]
+    i <- findInterval(x = x, vec = q_sorted)
+    best <- pmin(
+      (x - q_sorted[pmax(i, 1L)])^2,
+      (x - q_sorted[pmin(i + 1L, n_q)])^2
+    )
+    # tied query values form a contiguous run of q_sorted; pick one at random
+    reach <- sqrt(best + 1e-8 * (x^2 + max_sq_q))
+    from <- findInterval(x = x - reach, vec = q_sorted, left.open = TRUE) + 1L
+    k <- findInterval(x = x + reach, vec = q_sorted) - from + 1L
+    pick <- if (n_q > 1) floor(x = rand$tie * k) else 0L
+    nearest_q <- q_order[from + pick]
+    min_dists <- (x - q[nearest_q])^2
+  } else {
+    min_dists <- numeric(length = n_bg)
+    nearest_q <- integer(length = n_bg)
+
+    # process in chunks to limit memory usage
+    chunk_size <- max(1L, as.integer(x = floor(x = 1e7 / n_q)))
+    n_chunks <- ceiling(x = n_bg / chunk_size)
+
+    for (ch in seq_len(length.out = n_chunks)) {
+      idx_start <- (ch - 1L) * chunk_size + 1L
+      idx_end <- min(ch * chunk_size, n_bg)
+      chunk_idx <- idx_start:idx_end
+      bg_chunk <- trans_mf[chunk_idx, , drop = FALSE]
+      sq_bg <- rowSums(x = bg_chunk^2)
+      cross <- bg_chunk %*% t(x = trans_qf)
+      # squared Euclidean distance: ||bg - q||^2 = ||bg||^2 + ||q||^2 - 2*bg'q
+      dist_mat <- outer(X = sq_bg, Y = sq_q, FUN = "+") - 2 * cross
+      nearest <- max.col(m = -dist_mat, ties.method = "first")
+      best <- dist_mat[cbind(seq_along(along.with = chunk_idx), nearest)]
+      if (n_q > 1) {
+        # assign candidates tied between query regions to one at random
+        tol <- 1e-8 * (sq_bg + max_sq_q)
+        tied <- dist_mat <= best + tol
+        n_tied <- rowSums(x = tied)
+        tied_rows <- which(x = n_tied > 1)
+        if (length(x = tied_rows) > 0) {
+          w <- which(x = tied[tied_rows, , drop = FALSE], arr.ind = TRUE)
+          w <- w[order(w[, 1], w[, 2]), , drop = FALSE]
+          k <- n_tied[tied_rows]
+          pick <- floor(x = rand$tie[chunk_idx[tied_rows]] * k) + 1L
+          offset <- cumsum(x = c(0L, k[-length(x = k)]))
+          nearest[tied_rows] <- w[offset + pick, 2]
+          best[tied_rows] <- dist_mat[cbind(tied_rows, nearest[tied_rows])]
+        }
+      }
+      nearest_q[chunk_idx] <- nearest
+      min_dists[chunk_idx] <- best
+    }
   }
-  ord <- order(nearest_q, min_dists)
-  rank_within_q <- sequence(nvec = tabulate(bin = nearest_q, nbins = n_q))
-  selection.order <- ord[order(rank_within_q)]
+  # rank candidates within each query region, breaking ties at random
+  ord <- order(nearest_q, min_dists, rand$order)
+  round <- integer(length = n_bg)
+  round[ord] <- sequence(nvec = tabulate(bin = nearest_q, nbins = n_q))
+  # take one candidate per query region per round, in random order within a
+  # round so that a partial final round favours no query region
+  selection.order <- if (n_q > 1) order(round, rand$round) else order(round)
   feature.select <- rownames(x = meta.feature)[
     selection.order[seq_len(length.out = n)]
   ]
@@ -833,10 +958,11 @@ MatchRegionStats <- function(
 #' @param max.col.val Maximum allowed value in a column for
 #' the column to be retained. If NULL, don't set any limit.
 #'
-#' @return Returns a matrix
+#' @return Returns a matrix (sparse if `mat` is sparse)
 #' @export
 #' @concept utilities
 #' @importFrom Matrix colSums rowSums
+#' @importFrom sparseMatrixStats rowMaxs colMaxs
 #' @examples
 #' SubsetMatrix(mat = volcano)
 SubsetMatrix <- function(
@@ -850,18 +976,271 @@ SubsetMatrix <- function(
   colcount <- colSums(mat > 0)
   keeprows <- rowcount >= min.rows
   keepcols <- colcount >= min.cols
+  is.sparse <- inherits(x = mat, what = "sparseMatrix")
+  if (is.sparse) {
+    # apply() would convert a sparse matrix to a dense matrix
+    mat.dgc <- as(
+      object = as(object = as(object = mat, Class = "dMatrix"),
+                  Class = "generalMatrix"),
+      Class = "CsparseMatrix"
+    )
+  }
   if (!is.null(x = max.row.val)) {
-    rowmax <- apply(X = mat, MARGIN = 1, FUN = max)
+    rowmax <- if (is.sparse) {
+      sparseMatrixStats::rowMaxs(x = mat.dgc)
+    } else {
+      apply(X = mat, MARGIN = 1, FUN = max)
+    }
     keeprows <- keeprows & (rowmax < max.row.val)
   }
   if (!is.null(x = max.col.val)) {
-    colmax <- apply(X = mat, MARGIN = 2, FUN = max)
+    colmax <- if (is.sparse) {
+      sparseMatrixStats::colMaxs(x = mat.dgc)
+    } else {
+      apply(X = mat, MARGIN = 2, FUN = max)
+    }
     keepcols <- keepcols & (colmax < max.col.val)
   }
-  return(mat[keeprows, keepcols])
+  return(mat[keeprows, keepcols, drop = FALSE])
 }
 
 #### Not exported ####
+
+# Find the layers of an assay matching a layer name
+#
+# Uses the same search as SeuratObject::Layers(search = ): an exact layer name
+# returns only that layer, while "counts" also matches split layers such as
+# counts.1 and counts.2 created by merge() or split().
+#
+# @param object An assay
+# @param layer Name of the layer, or search pattern. If NULL, use the default
+# layer(s) of the assay
+# @return A character vector of layer names
+#' @importFrom SeuratObject Layers DefaultLayer
+MatchLayers <- function(object, layer = NULL) {
+  layer <- layer %||% DefaultLayer(object = object)
+  layers <- suppressWarnings(expr = Layers(object = object, search = layer))
+  if (length(x = layers) == 0) {
+    stop(
+      "Requested layer not found: ", paste(layer, collapse = ", "),
+      call. = FALSE
+    )
+  }
+  return(layers)
+}
+
+# Stop if any requested cells are missing from the given layers
+#' @importFrom utils head
+CheckCellsPresent <- function(cells, present, layers) {
+  missing.cells <- setdiff(x = cells, y = present)
+  if (length(x = missing.cells) > 0) {
+    stop(
+      length(x = missing.cells), " requested cells are not present in ",
+      if (length(x = layers) > 1) "layers " else "layer ",
+      paste(layers, collapse = ", "), ", for example: ",
+      paste(head(x = missing.cells, n = 3), collapse = ", "),
+      call. = FALSE
+    )
+  }
+}
+
+# Sum a per-layer summary over split layers
+#
+# Applies FUN to the requested cells in each layer matching `layer` (see
+# MatchLayers) and adds the results by feature, so that split layers are not
+# joined into one matrix. Only valid for summaries that are sums over cells.
+#
+# @param object An assay
+# @param layer Name of the layer, or search pattern (see MatchLayers)
+# @param cells Cells to include
+# @param FUN Function taking a features x cells matrix and its cell names, and
+# returning a vector or matrix with one row per feature. Every call must
+# return the same number of columns.
+# @return A matrix with one row for each feature of the assay
+#' @importFrom SeuratObject LayerData Cells
+SumOverLayers <- function(object, layer = NULL, cells, FUN) {
+  layers <- MatchLayers(object = object, layer = layer)
+  features <- rownames(x = object)
+  zeros <- function(res) {
+    matrix(
+      data = 0,
+      nrow = length(x = features),
+      ncol = ncol(x = res),
+      dimnames = list(features, colnames(x = res))
+    )
+  }
+  total <- NULL
+  cells.found <- character(length = 0L)
+  for (l in layers) {
+    layer.cells <- intersect(x = cells, y = Cells(x = object, layer = l))
+    if (length(x = layer.cells) == 0) {
+      next
+    }
+    cells.found <- c(cells.found, layer.cells)
+    mat <- LayerData(object = object, layer = l)[, layer.cells, drop = FALSE]
+    res <- as.matrix(x = FUN(mat, layer.cells))
+    total <- total %||% zeros(res = res)
+    idx <- match(x = rownames(x = mat), table = features)
+    total[idx, ] <- total[idx, , drop = FALSE] + res
+  }
+  CheckCellsPresent(cells = cells, present = cells.found, layers = layers)
+  if (is.null(x = total)) {
+    # no cells: call FUN on an empty matrix to get the number of columns
+    mat <- LayerData(object = object, layer = layers[1L])[
+      , integer(length = 0L), drop = FALSE
+    ]
+    total <- zeros(res = as.matrix(x = FUN(mat, character(length = 0L))))
+  }
+  return(total)
+}
+
+# Get layer data, combining split layers
+#
+# Returns one features x cells matrix for every layer matching `layer` (see
+# MatchLayers), equivalent to the layer stored after
+# SeuratObject::JoinLayers(). A single matching layer is returned as stored,
+# subset to the requested features and cells.
+#
+# @param object An assay
+# @param layer Name of the layer, or search pattern. If NULL, use the default
+# layer(s) of the assay
+# @param features Features to return, in this order. Features absent from
+# every matched layer are dropped; features absent from some split layers are
+# filled with zeros. If NULL, return every feature in the matched layers.
+# @param cells Cells to return, in this order. Every cell must be present in a
+# matched layer. If NULL, return every cell in the matched layers, in assay
+# order.
+# @return A matrix of the same class as the stored layers. Split layers are
+# combined with SeuratObject::StitchMatrix(), as in JoinLayers(), so BPCells
+# layers stay on disk. Mixed BPCells and in-memory layers give a dgCMatrix.
+#' @importFrom SeuratObject LayerData Cells Features StitchMatrix
+#' @importFrom methods as slot
+#' @importFrom Matrix sparseMatrix
+GetLayerData <- function(object, layer = NULL, features = NULL, cells = NULL) {
+  layers <- MatchLayers(object = object, layer = layer)
+  if (length(x = layers) == 1) {
+    mat <- LayerData(object = object, layer = layers)
+    if (!is.null(x = features)) {
+      features <- features[features %in% rownames(x = mat)]
+      if (!identical(x = features, y = rownames(x = mat))) {
+        mat <- mat[features, , drop = FALSE]
+      }
+    }
+    if (!is.null(x = cells)) {
+      CheckCellsPresent(
+        cells = cells, present = colnames(x = mat), layers = layers
+      )
+      if (!identical(x = cells, y = colnames(x = mat))) {
+        mat <- mat[, cells, drop = FALSE]
+      }
+    }
+    return(mat)
+  }
+  # requested features present in any of the layers, in assay order if NULL
+  select.features <- function(layers) {
+    all.features <- unique(x = unlist(x = lapply(X = layers, FUN = function(l) {
+      Features(x = object, layer = l)
+    }), use.names = FALSE))
+    if (is.null(x = features)) {
+      return(intersect(x = rownames(x = object), y = all.features))
+    }
+    return(features[features %in% all.features])
+  }
+  # BPCells matrices cannot be combined with in-memory matrices
+  unify.bpcells <- function(mats) {
+    is.bpcells <- vapply(
+      X = mats,
+      FUN = inherits,
+      FUN.VALUE = logical(length = 1L),
+      what = "IterableMatrix"
+    )
+    if (any(is.bpcells) && !all(is.bpcells)) {
+      mats[is.bpcells] <- lapply(
+        X = mats[is.bpcells], FUN = as, Class = "dgCMatrix"
+      )
+    }
+    return(mats)
+  }
+  layer.cells <- lapply(X = layers, FUN = function(l) {
+    Cells(x = object, layer = l)
+  })
+  all.cells <- unlist(x = layer.cells, use.names = FALSE)
+  if (is.null(x = cells)) {
+    cells <- intersect(x = Cells(x = object), y = all.cells)
+  } else {
+    CheckCellsPresent(cells = cells, present = all.cells, layers = layers)
+  }
+  if (length(x = cells) == 0) {
+    # StitchMatrix cannot combine layers with no cells
+    features <- select.features(layers = layers)
+    layer.mats <- lapply(X = layers, FUN = function(l) {
+      LayerData(object = object, layer = l)
+    })
+    mat <- sparseMatrix(
+      i = integer(length = 0L),
+      j = integer(length = 0L),
+      x = numeric(length = 0L),
+      dims = c(length(x = features), 0L),
+      dimnames = list(features, character(length = 0L))
+    )
+    if (all(vapply(
+      X = layer.mats,
+      FUN = inherits,
+      FUN.VALUE = logical(length = 1L),
+      what = "IterableMatrix"
+    ))) {
+      mat <- as(object = mat, Class = "IterableMatrix")
+    } else if (all(vapply(
+      X = layer.mats, FUN = is.matrix, FUN.VALUE = logical(length = 1L)
+    ))) {
+      mat <- as.matrix(x = mat)
+    }
+    return(mat)
+  }
+  has.cells <- vapply(
+    X = layer.cells,
+    FUN = function(x) any(cells %in% x),
+    FUN.VALUE = logical(length = 1L)
+  )
+  layers <- layers[has.cells]
+  if (length(x = layers) == 1) {
+    return(GetLayerData(
+      object = object, layer = layers, features = features, cells = cells
+    ))
+  }
+  features <- select.features(layers = layers)
+  if (length(x = features) == 0) {
+    # StitchMatrix cannot build an empty feature map
+    mats <- lapply(X = layers, FUN = function(l) {
+      mat <- LayerData(object = object, layer = l)
+      mat[integer(length = 0L), intersect(x = cells, y = colnames(x = mat)),
+          drop = FALSE]
+    })
+    mat <- do.call(what = cbind, args = unname(obj = unify.bpcells(mats)))
+    return(mat[, cells, drop = FALSE])
+  }
+  rowmap <- slot(object = object, name = "features")[features, layers]
+  colmap <- slot(object = object, name = "cells")[cells, layers]
+  # StitchMatrix names the rows and columns of each layer by position, so
+  # each layer must hold exactly the names in its column of the maps
+  mats <- lapply(X = seq_along(along.with = layers), FUN = function(i) {
+    LayerData(object = object, layer = layers[i])[
+      rowmap[[i]], colmap[[i]], drop = FALSE
+    ]
+  })
+  mats <- unify.bpcells(mats = mats)
+  mat <- StitchMatrix(
+    x = mats[[1L]],
+    y = mats[-1L],
+    rowmap = rowmap,
+    colmap = colmap
+  )
+  if (!identical(x = rownames(x = mat), y = features) ||
+      !identical(x = colnames(x = mat), y = cells)) {
+    mat <- mat[features, cells, drop = FALSE]
+  }
+  return(mat)
+}
 
 #' @importFrom Matrix sparseMatrix
 AddMissing <- function(x, cells = NULL, features = NULL) {
@@ -1480,7 +1859,7 @@ isRemote <- function(x) {
 #
 # Kept as a constant so that the requirement is stated in one place and can be
 # raised without touching the call sites.
-FRAGTK_MIN_VERSION <- "1.7.0"
+FRAGTK_MIN_VERSION <- "1.7.1"
 
 # Get the version of a fragtk executable
 #
@@ -1613,6 +1992,10 @@ MultiGetReadsInRegion <- function(
     cellmap <- GetFragmentData(
       object = fragment.list[[i]], slot = "cells"
     )
+    if (is.null(x = cellmap)) {
+      cellmap <- colnames(x = object)
+      names(x = cellmap) <- cellmap
+    }
     seqmap <- GetFragmentData(
       object = fragment.list[[i]], slot = "seqlevels"
     )
@@ -1756,6 +2139,10 @@ CutMatrix <- function(
     cellmap <- GetFragmentData(
       object = fragments[[i]], slot = "cells"
     )
+    if (is.null(x = cellmap)) {
+      cellmap <- colnames(x = object[[assay]])
+      names(x = cellmap) <- cellmap
+    }
     seqmap <- GetFragmentData(
       object = fragments[[i]], slot = "seqlevels"
     )
@@ -1955,6 +2342,36 @@ CreateRegionPileupMatrix <- function(
   return(full.matrix)
 }
 
+# Total counts per group
+#
+# Sum the nCount_<assay> metadata column within each group of cells, for use
+# as depth normalization factors in ApplyMatrixByGroup.
+#
+# @param object A Seurat object
+# @param assay Name of the assay
+# @param groups A vector of group identities named by cell. Unused factor
+# levels are dropped. Cells with an NA group are summed into a final element
+# with an NA name, matching the NA group created by ApplyMatrixByGroup.
+# @return Returns a numeric vector named by group
+GroupTotalCounts <- function(object, assay, groups) {
+  md <- object[[paste0("nCount_", assay)]]
+  depth <- md[, 1]
+  names(x = depth) <- rownames(x = md)
+  depth <- depth[names(x = groups)]
+  groups <- as.character(x = groups)
+  grp.names <- unique(x = groups[!is.na(x = groups)])
+  totals <- vapply(
+    X = grp.names,
+    FUN = function(g) sum(depth[which(x = groups == g)]),
+    FUN.VALUE = numeric(length = 1L)
+  )
+  if (anyNA(x = groups)) {
+    totals <- c(totals, sum(depth[is.na(x = groups)]))
+    names(x = totals)[length(x = totals)] <- NA
+  }
+  return(totals)
+}
+
 # Apply function to integration sites per base per group
 #
 # Perform colSums on a cut matrix with cells in the rows
@@ -1966,9 +2383,9 @@ CreateRegionPileupMatrix <- function(
 # of each element in the vector set to the cell name.
 # @param fun Function to apply to each group of cells.
 # For example, colSums or colMeans.
-# @param group.scale.factors Scaling factor for each group. Should
-# be computed using the number of cells in the group and the average number of
-# counts in the group.
+# @param group.scale.factors Scaling factor for each group, looked up by
+# group name. Should be the total number of counts in each group (see
+# \code{GroupTotalCounts}).
 # @param normalize Perform sequencing depth and cell count normalization
 # @param scale.factor Scaling factor to use. If NULL (default), will use the
 # median normalization factor for all the groups.
@@ -2138,10 +2555,19 @@ PartialMatrix <- function(tabix, regions, cells = NULL, pic = TRUE) {
   # construct sparse matrix for one set of regions
   # names of the cells vector can be ignored here, conversion is handled in
   # the parent functions
+  # widen the query by one base: a fragment ending on the base before a region
+  # has its end insertion (raw + 1, see below) on the region's first base
+  query <- GRanges(
+    seqnames = seqnames(x = regions),
+    ranges = IRanges(
+      start = pmax(start(x = regions) - 1L, 1L),
+      end = end(x = regions)
+    )
+  )
   open(con = tabix)
   frags.in.regions <- GetFragmentsInRegion(
     tabix = tabix,
-    region = regions,
+    region = query,
     cells = cells
   )
   close(con = tabix)
@@ -2156,12 +2582,14 @@ PartialMatrix <- function(tabix, regions, cells = NULL, pic = TRUE) {
 
   # compute per-fragment counts using vectorized Map
   # PIC: count at most 1 per fragment per peak
-  # non-PIC: count each insertion site (start and end-1) separately
+  # non-PIC: count each insertion site separately
+  # both fragment ends are the 0-based centre of the Tn5 9 bp duplication, so
+  # each insertion is at base value + 1 (as in fragtk and the cut matrices)
   res <- Map(f = function(lst, r_start, r_end) {
     if (is.null(x = lst) || length(x = lst$cell) == 0) return(NULL)
 
     start_in <- lst$start >= r_start & lst$start < r_end
-    end_in <- (lst$end - 1L) >= r_start & (lst$end - 1L) < r_end
+    end_in <- lst$end >= r_start & lst$end < r_end
 
     if (pic) {
       counts <- as.integer(x = start_in | end_in)
@@ -2272,7 +2700,17 @@ PFMatrixToList <- function(x) {
 }
 
 #' @importFrom Matrix rowMeans rowSums
+#' @importFrom sparseMatrixStats rowVars
 SparseRowVar <- function(x) {
+  if (inherits(x = x, what = "sparseMatrix")) {
+    # x - rowMeans(x) would be a dense matrix
+    x <- as(
+      object = as(object = as(object = x, Class = "dMatrix"),
+                  Class = "generalMatrix"),
+      Class = "CsparseMatrix"
+    )
+    return(sparseMatrixStats::rowVars(x = x))
+  }
   return(rowSums(x = (x - rowMeans(x = x))^2) / (dim(x = x)[2] - 1))
 }
 
@@ -2286,21 +2724,31 @@ SparseColVar <- function(x) {
 # This method creates a rank matrix for a sparse matrix X using the following
 # approach:
 # 1. Use non-zero entries in a column to calculate the ranks
-# 2. Add (z-1)/2 to the ranks (only non-zero entries are changed). z is the
-# number of zeros in the column
-# Since all the entries are shifted by the same constant (the zeros
-# are already shifted), the covariance matrix of this shifted matrix is
-# the same as the rank matrix of the entire matrix (where the zeros would
-# all also have a rank = (z+1)/2) where z is the number of zeros
+# 2. Add z to the ranks of the positive entries, where z is the number of
+# zeros in the column, giving the rank of each entry in the whole column
+# 3. Subtract the rank of the zeros, n + (z+1)/2, where n is the number of
+# negative entries in the column, so that the zeros keep a value of zero
+# Since all the entries are shifted by the same constant, the covariance matrix
+# of this shifted matrix is the same as the covariance matrix of the rank
+# matrix of the entire matrix
 #
 # This rank matrix can then be used to calculate pearson correlation
+#' @importFrom Matrix drop0
 SparsifiedRanks <- function(X) {
-  if (!inherits(x = X, what = "CsparseMatrix")) {
-    X <- as(object = X, Class = "CsparseMatrix")
+  # numeric, so that pattern and logical matrices can hold ranks; explicit
+  # zeros are dropped so they are ranked with the other zeros
+  X <- as(
+    object = as(object = as(object = X, Class = "dMatrix"),
+                Class = "generalMatrix"),
+    Class = "CsparseMatrix"
+  )
+  X <- drop0(x = X)
+  if (anyNA(x = X@x)) {
+    stop("Cannot compute ranks for a matrix containing NA values",
+         call. = FALSE)
   }
   non_zeros_per_col <- diff(x = X@p)
   n_zeros_per_col <- nrow(x = X) - non_zeros_per_col
-  offsets <- (n_zeros_per_col - 1) / 2
   x <- X@x
   ## split entries to columns. The grouping variable is a factor carrying one
   ## level per column, so that a column with no non-zero entries is retained as
@@ -2321,7 +2769,13 @@ SparsifiedRanks <- function(X) {
   sparsified_ranks <- unlist(
     x = lapply(
       X = seq_along(col_lst),
-      FUN = function(i) rank(x = col_lst[[i]]) + offsets[i]
+      FUN = function(i) {
+        vals <- col_lst[[i]]
+        z <- n_zeros_per_col[i]
+        ranks <- rank(x = vals)
+        ranks[vals > 0] <- ranks[vals > 0] + z
+        ranks - sum(vals < 0) - (z + 1) / 2
+      }
     ),
     use.names = FALSE
   )
