@@ -26,6 +26,7 @@ local({
     hook_output(x, options)
   })
 })
+mem.maxVSize(Inf)
 ```
 
 ```{r include=FALSE}

@@ -52,7 +52,10 @@ if (!requireNamespace("monocle3", quietly = TRUE)) {
   remotes::install_github("cole-trapnell-lab/monocle3")
 }
 
-if (!requireNamespace("cicero", quietly = TRUE)) {
+# the Bioconductor release of cicero works with Monocle 2 objects; this
+# vignette needs the monocle3 branch
+if (!requireNamespace("cicero", quietly = TRUE) ||
+    !identical(utils::packageDescription("cicero")$RemoteRef, "monocle3")) {
   remotes::install_github("cole-trapnell-lab/cicero-release", ref = "monocle3")
 }
 
@@ -83,7 +86,7 @@ with a Monocle 3 `CellDataSet` object. We will first make sure this branch is
 installed, then convert our `Seurat` object for the whole bone marrow dataset to
 `CellDataSet` format.
 
-```{r message=FALSE, warning=FALSE}
+```{r eval=FALSE}
 # Install Cicero
 if (!requireNamespace("remotes", quietly = TRUE)) {
   install.packages("remotes")
