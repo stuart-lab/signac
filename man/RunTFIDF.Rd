@@ -60,8 +60,11 @@ et al. 2018 (\doi{10.1016/j.cell.2018.06.052}). This
 computes \eqn{TF \times (\log(IDF))}.
 \item The log-TF method used by Andrew Hill.
 This computes \eqn{\log(TF) \times \log(IDF)}.
-\item The 10x Genomics method (no TF normalization). This computes
-\eqn{IDF}.
+\item The method used by 10x Genomics Cell Ranger ATAC. Counts are not
+normalized by the total counts in each cell, and are multiplied by
+\eqn{\log((N + 1) / (1 + n))}, where \eqn{N} is the number of cells
+and \eqn{n} is the number of cells with a non-zero count for the
+feature.
 }}
 
 \item{scale.factor}{Which scale factor to use. Default is 10000. The scale
@@ -69,12 +72,13 @@ factor is only used by methods 1 and 3 (where a log transformation is
 applied); it has no effect for methods 2 and 4.}
 
 \item{idf}{A precomputed IDF vector to use, with one value per feature (row)
-in the input matrix. This should be the raw inverse document frequency, i.e.
-the total number of cells divided by the total counts for each feature (0
-for features with no counts), as computed internally when \code{idf = NULL}. The
-same method-specific transformation is applied to a supplied IDF as to the
-internally computed one (for example \eqn{\log(1 + IDF)} for methods 2 and
-3), so supplying the IDF computed from the input matrix reproduces the
+in the input matrix, as computed internally when \code{idf = NULL}. For methods
+1-3 this is the raw inverse document frequency, i.e. the total number of
+cells divided by the total counts for each feature (0 for features with no
+counts). For method 4 it is \eqn{\log((N + 1) / (1 + n))} (see \code{method}).
+The same method-specific transformation is applied to a supplied IDF as to
+the internally computed one (for example \eqn{\log(1 + IDF)} for methods 2
+and 3), so supplying the IDF computed from the input matrix reproduces the
 result obtained with \code{idf = NULL}. If NULL, compute based on the input data
 matrix. For split layers (for example after \code{merge()}), the IDF is computed
 across all layers, matching the result after \code{JoinLayers()}. A supplied IDF
