@@ -1030,13 +1030,16 @@ test_that("RunTFIDF with computed IDF reproduces default for all methods", {
   rs <- Matrix::rowSums(x = m)
   idf <- numeric(length = length(x = rs))
   idf[rs > 0] <- ncol(x = m) / rs[rs > 0]
+  # method 4 uses the Cell Ranger ATAC IDF
+  idf4 <- log(ncol(x = m) + 1) - log(1 + Matrix::rowSums(x = m > 0))
   for (method in 1:4) {
     default <- suppressWarnings(
       RunTFIDF(object = m, method = method, verbose = FALSE)
     )
-    supplied <- suppressWarnings(
-      RunTFIDF(object = m, method = method, idf = idf, verbose = FALSE)
-    )
+    supplied <- suppressWarnings(RunTFIDF(
+      object = m, method = method,
+      idf = if (method == 4) idf4 else idf, verbose = FALSE
+    ))
     expect_equal(
       object = as.matrix(x = supplied),
       expected = as.matrix(x = default),

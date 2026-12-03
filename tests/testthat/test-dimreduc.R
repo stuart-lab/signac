@@ -28,7 +28,13 @@ test_that("LSI works", {
     expected = c(0.000000, 5.516015, 0.000000, 4.943317, 6.103178),
     tolerance = 1 / 1000
   )
-  expect_equal(object = method4[1, ], expected = c(0, 2, 0, 1, 2))
+  # Cell Ranger ATAC: counts * (log(N + 1) - log(1 + cells with the feature)),
+  # values computed with the cellranger-atac normalize_by_idf() code
+  expect_equal(
+    object = method4[1, ],
+    expected = c(0, 0.8109302, 0, 0.4054651, 0.8109302),
+    tolerance = 1e-6
+  )
 
   lsi <- suppressWarnings(RunSVD(object = mat))
   embeddings <- SeuratObject::Embeddings(object = lsi)
