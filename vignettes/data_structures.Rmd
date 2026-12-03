@@ -148,8 +148,8 @@ defined in `Seurat`. For example:
 # access the data slot, found in standard Assays and GRangesAssays
 data <- LayerData(atac_small, layer = "data")
 
-# access the bias slot, unique to the GRangesAssay
-bias <- LayerData(atac_small, layer = "bias")
+# access the bias slot, unique to the ChromatinAssay5 and GRangesAssay
+bias <- Bias(atac_small)
 
 ## Setting
 
