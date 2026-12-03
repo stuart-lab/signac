@@ -31,10 +31,6 @@ if (!requireNamespace("AnnotationHub", quietly = TRUE)) {
 if (!requireNamespace("BSgenome.Mmusculus.UCSC.mm10", quietly = TRUE)) {
   BiocManager::install("BSgenome.Mmusculus.UCSC.mm10")
 }
-
-if (!requireNamespace("chromVAR", quietly = TRUE)) {
-  BiocManager::install("chromVAR")
-}
 ```
 
 ```{r message=FALSE, warning=FALSE}
@@ -170,47 +166,52 @@ motifs in the top results from `FindMotifs()`.
 ## Computing motif activities
 
 We can also compute a per-cell motif activity score by running 
-[chromVAR](https://greenleaflab.github.io/chromVAR/index.html). This allows us
+[Bacha](https://github.com/stuart-lab/bacha). This allows us
 to visualize motif activities per cell, and also provides an alternative method
 of identifying differentially-active motifs between cell types.
 
-ChromVAR identifies motifs associated with variability in chromatin
-accessibility between cells. See the chromVAR
-[paper](https://www.nature.com/articles/nmeth.4401) for a complete description
-of the method.
+Bacha quantifies the increase or decrease in local DNA accessibility dependent 
+on the presence of a TF motif. To run Bacha, we can download a pre-built Bacha 
+index file for the mouse genome from [Zenodo](https://zenodo.org/records/23881363),
+and install the Bacha R package from GitHub. We will also need to ensure that
+the Bacha binary is available on our computer. This can be downloaded from
+[GitHub](https://github.com/stuart-lab/bacha/releases).
 
-```{r include=FALSE}
-library(BiocParallel)
-register(SerialParam())
+```{r eval=FALSE, include=TRUE}
+# install bacha R package
+remotes::install_github("stuart-lab/bacha", subdir="bachaR")
 ```
 
-```{r message=FALSE, warning=FALSE, fig.width=12}
-mouse_brain <- RunChromVAR(
-  object = mouse_brain,
-  genome = BSgenome.Mmusculus.UCSC.mm10
-)
+Now we can quantify TF activity scores for each cell using the provided Bacha
+index:
 
-DefaultAssay(mouse_brain) <- "chromvar"
+```{r message=FALSE, warning=FALSE, fig.width=12}
+library(bacha)
+
+mouse_brain <- Bacha(mouse_brain, index = "mm10.j26.v1.bi")
 
 # look at the activity of Mef2c
+DefaultAssay(mouse_brain) <- "bacha"
+
 p2 <- FeaturePlot(
   object = mouse_brain,
-  features = "MA0497.2",
-  min.cutoff = "q10",
-  max.cutoff = "q90",
+  features = "MEF2C",
+  min.cutoff = "q5",
+  max.cutoff = "q95",
   pt.size = 0.1
 )
-p1 + p2
+
+p3 <- VlnPlot(mouse_brain, "MEF2C", idents = c("Sst", "Pvalb"))
+
+p1 + p2 + p3
 ```
 
 We can also directly test for differential activity scores between cell types.
 This tends to give similar results as performing an enrichment test on
-differentially accessible peaks between the cell types (shown above).
-
-When performing differential testing on the chromVAR z-score, we can set 
-`mean.fxn=rowMeans` and `fc.name="avg_diff"` in the `FindMarkers()` function so
-that the fold-change calculation computes the average difference in z-score
-between the groups.
+differentially accessible peaks between the cell types (shown above). Since the
+Bacha scores are already log2 fold change values (between motif sites and 
+control sites, with shrinkage applied), we need to set `mean.fxn=rowMeans` in
+`FindMarkers()` so that we compute the difference in mean scores between groups.
 
 ```{r message=FALSE, warning=FALSE}
 differential.activity <- FindMarkers(
@@ -219,14 +220,12 @@ differential.activity <- FindMarkers(
   ident.2 = "Sst",
   only.pos = TRUE,
   mean.fxn = rowMeans,
-  fc.name = "avg_diff"
+  fc.name = "avg_diff",
+  min.pct = 0,
+  logfc.threshold = 0
 )
 
-MotifPlot(
-  object = mouse_brain,
-  motifs = head(rownames(differential.activity)),
-  assay = "peaks"
-)
+head(differential.activity)
 ```
 
 <details>
