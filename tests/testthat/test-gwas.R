@@ -166,3 +166,189 @@ test_that("GWAS loaders treat the path as a file, never as a shell command", {
   expect_error(suppressWarnings(LoadCredibleSets(credset.file = cmd)))
   expect_false(file.exists(marker))
 })
+
+test_that("LoadGWAS reads non-numeric p-value codes as NA", {
+  # a "." missing-value code makes fread read p_value as character
+  tf <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome\tbase_pair_location\tp_value",
+    "1\t1000\t1e-8",
+    "1\t2000\t.",
+    "1\t3000\t0.01"
+  ), tf)
+  gwas <- LoadGWAS(gwas.file = tf)
+  expect_type(gwas$p_value, "double")
+  expect_equal(gwas$p_value, c(1e-8, NA, 0.01))
+  p <- GWASTrack(gwas = tf, region = "chr1:1-5000")
+  expect_s3_class(p, "ggplot")
+  expect_equal(nrow(p$data), 2)
+})
+
+test_that("LoadGWAS does not build variant IDs from missing alleles", {
+  tf <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome\tbase_pair_location\tp_value\teffect_allele\tother_allele",
+    "1\t1000\t1e-8\tA\tG",
+    "1\t2000\t1e-4\tNA\tNA",
+    "1\t3000\t1e-4\tC\tNA"
+  ), tf)
+  gwas <- LoadGWAS(gwas.file = tf)
+  expect_equal(gwas$variant_id, c("1_1000_A_G", NA, NA))
+})
+
+test_that("LoadGWAS does not build variant IDs from empty alleles", {
+  # fread reads an empty field in a character column as "" rather than NA
+  tf <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome\tbase_pair_location\tp_value\teffect_allele\tother_allele",
+    "1\t1000\t1e-8\tA\tG",
+    "1\t2000\t1e-4\t\tG",
+    "1\t3000\t1e-4\tC\t"
+  ), tf)
+  gwas <- LoadGWAS(gwas.file = tf)
+  expect_equal(gwas$variant_id, c("1_1000_A_G", NA, NA))
+})
+
+test_that("LoadGWAS converts GWAS-SSF chromosome codes 23-25", {
+  tf <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome\tbase_pair_location\tp_value",
+    "1\t1000\t1e-8",
+    "23\t1000\t1e-8",
+    "24\t1000\t1e-8",
+    "25\t1000\t1e-8"
+  ), tf)
+  gwas <- LoadGWAS(gwas.file = tf)
+  expect_equal(gwas$chromosome, c("1", "X", "Y", "MT"))
+  p <- GWASTrack(gwas = tf, region = "chrX:1-5000")
+  expect_equal(nrow(p$data), 1)
+  p <- GWASTrack(gwas = tf, region = "chrM:1-5000")
+  expect_equal(nrow(p$data), 1)
+})
+
+test_that("NormalizeChromosome matches chrM to MT", {
+  expect_equal(
+    Signac:::NormalizeChromosome(x = c("chrM", "MT", "chrMT", "chr1", "X")),
+    c("MT", "MT", "MT", "1", "X")
+  )
+})
+
+test_that("LoadGWAS keeps chromosome 23-25 in non-human genomes", {
+  # dog: chromosomes 1-38 and X, so 23 is an autosome
+  tf <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome\tbase_pair_location\tp_value",
+    "23\t1000\t1e-8",
+    "X\t2000\t1e-3",
+    "38\t1000\t1e-2"
+  ), tf)
+  gwas <- LoadGWAS(gwas.file = tf)
+  expect_equal(gwas$chromosome, c("23", "X", "38"))
+  p <- GWASTrack(gwas = tf, region = "chrX:1-5000")
+  expect_equal(p$data$base_pair_location, 2000)
+  p <- GWASTrack(gwas = tf, region = "chr23:1-5000")
+  expect_equal(p$data$base_pair_location, 1000)
+
+  # zebrafish: chromosomes 1-25 and no X, so the conversion must be turned
+  # off explicitly
+  tf <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome\tbase_pair_location\tp_value",
+    "1\t1000\t1e-8",
+    "25\t1000\t1e-8"
+  ), tf)
+  expect_equal(LoadGWAS(gwas.file = tf)$chromosome, c("1", "MT"))
+  expect_equal(
+    LoadGWAS(gwas.file = tf, ssf.chromosomes = FALSE)$chromosome,
+    c("1", "25")
+  )
+})
+
+test_that("LD and credible set chromosome codes 23 and 24 match X and Y", {
+  gwas.file <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome\tbase_pair_location\tp_value",
+    "23\t1000\t1e-8",
+    "23\t2000\t1e-3"
+  ), gwas.file)
+  ld.file <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome\tposition\tr2",
+    "23\t1000\t1",
+    "23\t2000\t0.9"
+  ), ld.file)
+  cs.file <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome\tposition\tpip\tcs",
+    "23\t1000\t0.9\t1",
+    "24\t1000\t0.9\t2"
+  ), cs.file)
+  expect_equal(LoadLDData(ld.file = ld.file)$chromosome, c("X", "X"))
+  expect_equal(
+    LoadCredibleSets(credset.file = cs.file)$chromosome,
+    c("X", "Y")
+  )
+  p <- GWASTrack(
+    gwas = gwas.file,
+    region = "chrX:1-5000",
+    ld.file = ld.file,
+    credset.file = cs.file
+  )
+  p$data <- p$data[order(p$data$base_pair_location), ]
+  expect_equal(p$data$r2, c(1, 0.9))
+  expect_equal(p$data$in_credset, c(TRUE, FALSE))
+
+  # chromosomes named alongside the numbers are left unchanged
+  writeLines(c(
+    "chromosome\tposition\tr2",
+    "23\t1000\t1",
+    "X\t2000\t0.9"
+  ), ld.file)
+  expect_equal(LoadLDData(ld.file = ld.file)$chromosome, c("23", "X"))
+})
+
+test_that("LD and credible set loaders can keep chromosomes 23 and 24", {
+  ld.file <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome\tposition\tr2",
+    "23\t1000\t1",
+    "23\t2000\t0.9"
+  ), ld.file)
+  cs.file <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome\tposition\tpip\tcs",
+    "23\t1000\t0.9\t1",
+    "24\t1000\t0.9\t2"
+  ), cs.file)
+  expect_equal(
+    LoadLDData(ld.file = ld.file, ssf.chromosomes = FALSE)$chromosome,
+    c("23", "23")
+  )
+  expect_equal(
+    LoadCredibleSets(
+      credset.file = cs.file, ssf.chromosomes = FALSE
+    )$chromosome,
+    c("23", "24")
+  )
+})
+
+test_that("GWASTrack keeps LD chromosome 23 when the GWAS data was not recoded", {
+  # dog: 23 is an autosome, and the GWAS file has chromosome 38 so it is not
+  # recoded. A single-locus LD file must not be recoded either
+  gwas.file <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome	base_pair_location	p_value",
+    "23	1000	1e-8",
+    "23	2000	1e-3",
+    "38	1000	1e-2"
+  ), gwas.file)
+  ld.file <- tempfile(fileext = ".tsv")
+  writeLines(c(
+    "chromosome	position	r2",
+    "23	1000	1",
+    "23	2000	0.9"
+  ), ld.file)
+  p <- GWASTrack(gwas = gwas.file, region = "chr23:1-5000", ld.file = ld.file)
+  p$data <- p$data[order(p$data$base_pair_location), ]
+  expect_equal(p$data$r2, c(1, 0.9))
+})

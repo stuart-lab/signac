@@ -118,7 +118,8 @@ Default is \code{callpeak}. If using \code{hmmratac} mode, runtime may be longer
 documentation for more details:
 https://deepwiki.com/macs3-project/MACS/3.2-atac-seq-analysis-with-hmmratac}
 
-\item{broad}{Call broad peaks (\code{--broad} parameter for MACS).}
+\item{broad}{Call broad peaks (\code{--broad} parameter for MACS). Not
+supported with \code{mode = "hmmratac"}.}
 
 \item{genome}{MACS3 built-in effective genome size. Default is \code{hs} (Human,
 GRCh38). Genome sizes for \code{mm} (Mice, GRCm38), \code{ce} (C. elegans, WBcel235),
@@ -142,12 +143,16 @@ clipping is performed.}
 \item{combine.peaks}{Controls whether peak calls from different groups of
 cells are combined using \code{\link[GenomicRanges:reduce]{GenomicRanges::reduce()}} when calling peaks for
 different groups of cells (\code{group.by} parameter). If \code{FALSE}, a list of
-\link[GenomicRanges:GRanges]{GenomicRanges::GRanges} object will be returned. Note that metadata fields
+\link[GenomicRanges:GRanges]{GenomicRanges::GRanges} objects will be returned, with one element per
+group of cells and fragment file, and the group stored in the \code{ident}
+metadata column. Note that metadata fields
 such as the p-value, q-value, and fold-change information for each peak will
 be lost if combining peaks.}
 
 \item{additional.args}{Additional arguments passed to MACS. This should be a
-single character string.}
+single character string. Fragments are counted once (\verb{--max-count 1}),
+ignoring the PCR duplicate count; pass \code{"--max-count 0"} to weight
+fragments by that count.}
 
 \item{name}{Name for output MACS files. This will also be placed in the
 \code{name} field in the GRanges output.}

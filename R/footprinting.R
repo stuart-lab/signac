@@ -23,6 +23,9 @@ NULL
 #'   - norm.value: Normalized Tn5 insertion counts at each position
 #'   - feature: Name of the footprinted motif
 #'   - class: observed or expected
+#'
+#' Returns `NULL` if no footprint information is found for any of the
+#' features.
 #' @concept footprinting
 #' @importFrom SeuratObject DefaultAssay
 GetFootprintData <- function(
@@ -99,10 +102,6 @@ GetFootprintData <- function(
         mat <- x@matrix
         start_col <- x@upstream - target.upstream + 1
         end_col <- ncol(mat) - x@downstream + target.downstream
-        if (start_col < 1 || end_col > ncol(x = mat) || start_col > end_col) {
-          warning("Skipping incompatible RegionAggregation for ", feature)
-          return(NULL)
-        }
         mat <- mat[, start_col:end_col, drop = FALSE]
         rownames(mat) <- x@cells
         expected <- x@expected[start_col:end_col]
@@ -120,6 +119,12 @@ GetFootprintData <- function(
       )
       weights <- vapply(X = all.mat, FUN = "[[", numeric(1), "weight")
       expected <- colSums(x = expected.mat) / sum(weights)
+      # each expected vector was normalized by its own window's flanks, so
+      # renormalize by the shared window's flanks as for the observed counts
+      flanks <- mean(
+        x = expected[FlankPositions(n = length(x = expected), background = 50)]
+      )
+      expected <- expected / flanks
     } else { # if only one agg.obj
       agg <- region.agg.list[[1]]
       motif.width <- width(x = agg@regions)[[1]]
@@ -145,6 +150,12 @@ GetFootprintData <- function(
       return(BackgroundMeanNorm(x = mat.use, background = 50))
     })
     bg.norm <- Filter(f = Negate(f = is.null), x = bg.norm)
+    if (length(x = bg.norm) == 0) {
+      warning(
+        "None of the requested cells have footprint information for ", feature
+      )
+      return(NULL)
+    }
     bg.norm <- do.call(what = rbind, args = bg.norm)
     # add position
     center.offset <- floor(x = motif.width / 2)
@@ -178,6 +189,9 @@ GetFootprintData <- function(
   })
 
   plot.data <- Filter(f = Negate(f = is.null), x = plot.data)
+  if (length(x = plot.data) == 0) {
+    return(NULL)
+  }
   plot.data <- do.call(what = rbind, args = plot.data)
   if (!is.null(x = levels.stash)) {
     plot.data$group <- factor(x = plot.data$group, levels = levels.stash)
@@ -439,17 +453,6 @@ InsertionBias.ChromatinAssay5 <- function(
   reads <- MultiGetReadsInRegion(
     object = object, region = region, verbose = verbose
   )
-  raw <- c(reads$start, reads$end)
-  insertions <- GRanges(
-    seqnames = c(reads$chr, reads$chr),
-    ranges = IRanges(start = raw - 2, end = raw + 3),
-    strand = "+"
-  )
-  sequences <- as.vector(x = Biostrings::getSeq(x = genome, insertions))
-  seq.freq <- table(sequences)
-  # remove sequences containing non-ATCG characters
-  keep.seq <- !grepl(pattern = "[^ATCGatcg]", x = names(x = seq.freq))
-  insertion_hex_freq <- as.matrix(x = seq.freq[keep.seq])
   # fetch whole chromosomes as GRanges: a character vector of sequence names is
   # only supported by some genome classes (e.g. BSgenome) and not by FaFile
   chr.lengths <- seqlengths(x = genome)[chr.use]
@@ -459,6 +462,24 @@ InsertionBias.ChromatinAssay5 <- function(
       paste(chr.use[is.na(x = chr.lengths)], collapse = ", ")
     )
   }
+  raw <- c(reads$start, reads$end)
+  insertions <- GRanges(
+    seqnames = c(reads$chr, reads$chr),
+    ranges = IRanges(start = raw - 2, end = raw + 3),
+    strand = "+"
+  )
+  # hexamers around insertions within 3 bases of a chromosome end extend past
+  # the sequence and cannot be fetched
+  ins.lengths <- seqlengths(x = genome)[
+    as.character(x = seqnames(x = insertions))
+  ]
+  in.bounds <- start(x = insertions) >= 1 & end(x = insertions) <= ins.lengths
+  insertions <- insertions[in.bounds %in% TRUE]
+  sequences <- as.vector(x = Biostrings::getSeq(x = genome, insertions))
+  seq.freq <- table(sequences)
+  # remove sequences containing non-ATCG characters
+  keep.seq <- !grepl(pattern = "[^ATCGatcg]", x = names(x = seq.freq))
+  insertion_hex_freq <- as.matrix(x = seq.freq[keep.seq])
   chr.ranges <- GRanges(
     seqnames = chr.use,
     ranges = IRanges(start = 1L, end = as.integer(x = chr.lengths)),
@@ -468,9 +489,7 @@ InsertionBias.ChromatinAssay5 <- function(
     x = Biostrings::getSeq(x = genome, chr.ranges),
     width = 6
   )
-  if (inherits(x = genome_freq, what = "matrix")) {
-    genome_freq <- colSums(x = genome_freq)
-  }
+  genome_freq <- colSums(x = genome_freq)
   if (nrow(x = insertion_hex_freq) != length(x = genome_freq)) {
     stop("Not all hexamers represented in input region")
   }
@@ -523,6 +542,64 @@ GetHexSequence <- function(genome, regions) {
   return(Biostrings::getSeq(x = genome, hex.ranges))
 }
 
+# Remove regions whose extended window does not lie within its sequence
+#
+# @param regions A GRanges object
+# @param genome A genome object. Sequence lengths are taken from the genome
+# when available, otherwise from the regions
+# @param upstream Number of bases the regions will be extended upstream
+# @param downstream Number of bases the regions will be extended downstream
+# @param padding Number of additional bases required before the start and after
+# the end of the extended window, in genome coordinates
+# @param verbose Display messages
+# @return The regions whose padded window lies within the sequence bounds
+#' @importFrom Seqinfo seqlengths seqnames
+#' @importFrom GenomicRanges strand start end
+DropOutOfBoundsRegions <- function(
+  regions,
+  genome,
+  upstream,
+  downstream,
+  padding = c(0L, 0L),
+  verbose = TRUE
+) {
+  if (length(x = regions) == 0) {
+    stop("No regions to footprint")
+  }
+  on.plus <- as.vector(x = strand(x = regions) != "-")
+  first.base <- start(x = regions) - padding[[1]] -
+    ifelse(test = on.plus, yes = upstream, no = downstream)
+  last.base <- end(x = regions) + padding[[2]] +
+    ifelse(test = on.plus, yes = downstream, no = upstream)
+  chroms <- as.character(x = seqnames(x = regions))
+  chr.lengths <- unname(obj = seqlengths(x = regions)[chroms])
+  genome.lengths <- tryCatch(
+    expr = seqlengths(x = genome),
+    error = function(e) NULL
+  )
+  if (!is.null(x = genome.lengths)) {
+    # prefer the genome lengths, falling back to those stored with the regions
+    from.genome <- unname(obj = genome.lengths[chroms])
+    chr.lengths <- ifelse(
+      test = is.na(x = from.genome), yes = chr.lengths, no = from.genome
+    )
+  }
+  keep <- first.base >= 1 & (is.na(x = chr.lengths) | last.base <= chr.lengths)
+  if (!all(keep)) {
+    if (verbose) {
+      message(
+        "Removing ", sum(!keep), " regions too close to a chromosome end ",
+        "for the requested window"
+      )
+    }
+    regions <- regions[keep]
+  }
+  if (length(x = regions) == 0) {
+    stop("No regions are far enough from the chromosome ends to footprint")
+  }
+  return(regions)
+}
+
 # Positions making up the left and right flanks of a position matrix or vector
 # @param n Total number of positions
 # @param background Number of positions to take from each end
@@ -557,7 +634,6 @@ BackgroundMeanNorm <- function(x, background = 50) {
 # the observed insertion matrix. If NULL, no sequences are reversed.
 # @param verbose Display messages
 #' @importFrom Matrix sparseMatrix
-#' @importFrom Matrix colSums
 #' @importFrom IRanges width narrow
 FindExpectedInsertions <- function(
   dna.sequence,
@@ -567,6 +643,9 @@ FindExpectedInsertions <- function(
 ) {
   if (verbose) {
     message("Computing base composition at motif sites")
+  }
+  if (length(x = unique(x = width(x = dna.sequence))) != 1) {
+    stop("All sequences must have the same width")
   }
   # GetHexSequence() pads each region with 3 bases upstream and 2
   # downstream, so a sequence of width W + 5 holds W hexamers
@@ -664,6 +743,9 @@ GetFootprintRegions <- function(
   motif.obj,
   motif.name
 ) {
+  if (is.null(x = motif.obj)) {
+    stop("No motif information present in assay")
+  }
   motif.positions <- GetMotifData(object = motif.obj, slot = "positions")
   if (is.null(x = motif.positions)) {
     stop("Motif positions not present in Motif object.")
@@ -675,7 +757,15 @@ GetFootprintRegions <- function(
       common.names <- GetMotifData(object = motif.obj, slot = "motif.names")
       if (motif.name %in% common.names) {
         motif.idx <- names(x = which(x = common.names == motif.name))
-        regions <- motif.positions[[motif.idx]]
+        if (length(x = motif.idx) > 1) {
+          warning(
+            "Several motifs are named ", motif.name, " (",
+            paste(motif.idx, collapse = ", "), "). Using ", motif.idx[[1]],
+            ". Supply a motif ID to choose a different motif",
+            immediate. = TRUE
+          )
+        }
+        regions <- motif.positions[[motif.idx[[1]]]]
       } else {
         stop("Motif not found")
       }
@@ -720,6 +810,7 @@ GetMotifSize <- function(
 # @param object A ChromatinAssay object
 # @param genome A BSgenome object
 # @param regions A set of genomic regions
+# @param name Name to store the footprint under
 # @param upstream Number of bases to extend upstream
 # @param downstream Number of bases to extend downstream
 # @param in.peaks Restrict to motifs in peaks
@@ -730,7 +821,7 @@ RunFootprint <- function(
   object,
   genome,
   regions,
-  name = NULL,
+  name,
   upstream = 250,
   downstream = 250,
   compute.expected = TRUE,
@@ -740,24 +831,20 @@ RunFootprint <- function(
   if (!requireNamespace("Biostrings", quietly = TRUE)) {
     stop("Please install Biostrings: BiocManager::install('Biostrings')")
   }
-  # resolve footprint name
-  if (is.null(name)) {
-    # try to infer from GRanges names
-    gr.names <- unique(names(regions))
-    gr.names <- gr.names[!is.na(gr.names)]
-    if (length(gr.names) == 1) {
-      name <- gr.names
-    } else {
-      stop(
-        "Footprint name not provided and could not be inferred from regions (",
-        gr.names, "), please supply name explicitly"
-      )
-    }
-  }
   regions <- sort(x = regions)
   if (in.peaks) {
     regions <- subsetByOverlaps(x = regions, ranges = granges(x = object))
   }
+  # Extend() trims windows that pass a chromosome end, misaligning columns.
+  # Expected insertions also need 3 bases before and 2 after (GetHexSequence)
+  regions <- DropOutOfBoundsRegions(
+    regions = regions,
+    genome = genome,
+    upstream = upstream,
+    downstream = downstream,
+    padding = if (compute.expected) c(3L, 2L) else c(0L, 0L),
+    verbose = verbose
+  )
   motif.regions <- regions
   # extend upstream and downstream
   regions <- Extend(
@@ -767,16 +854,12 @@ RunFootprint <- function(
   )
   if (compute.expected) {
     bias <- Bias(object = object)
-    if (is.null(x = bias)) {
-      stop("Insertion bias not computed")
-    } else {
-      expected.insertions <- FindExpectedInsertions(
-        dna.sequence = GetHexSequence(genome = genome, regions = regions),
-        bias = bias,
-        reverse = as.vector(x = strand(x = regions) == "-"),
-        verbose = verbose
-      )
-    }
+    expected.insertions <- FindExpectedInsertions(
+      dna.sequence = GetHexSequence(genome = genome, regions = regions),
+      bias = bias,
+      reverse = as.vector(x = strand(x = regions) == "-"),
+      verbose = verbose
+    )
   } else {
     expected.insertions <- rep(1, width(x = regions)[[1]])
   }

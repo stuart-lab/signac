@@ -3,7 +3,7 @@
 \name{FitMeanVar}
 \alias{FitMeanVar}
 \alias{FitMeanVar.Seurat}
-\alias{FitMeanVar.Assay5}
+\alias{FitMeanVar.StdAssay}
 \alias{FitMeanVar.default}
 \alias{FitMeanVar.data.frame}
 \title{Find variable features fitting LOESS}
@@ -25,7 +25,7 @@ FitMeanVar(object, ...)
   ...
 )
 
-\method{FitMeanVar}{Assay5}(
+\method{FitMeanVar}{StdAssay}(
   object,
   layer = NULL,
   loess.span = 0.1,
@@ -72,7 +72,10 @@ FitMeanVar(object, ...)
 
 \item{layer}{Name of layer to use. If NULL, use the default layer(s).}
 
-\item{nfeatures}{Number of features to selected as top variable features.}
+\item{nfeatures}{Number of features to selected as top variable features.
+If \code{NA}, the feature statistics are stored but the variable features are not
+changed. For split layers (for example after \code{merge()}), features passing
+\code{min.cutoff} in every layer are selected first, by their summed rank.}
 
 \item{loess.span}{\code{span} parameter passed to the \code{\link[stats:loess]{stats::loess()}} function.
 If the span is too small for every local fit to contain enough features with

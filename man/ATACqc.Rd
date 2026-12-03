@@ -14,6 +14,7 @@ ATACqc(object, ...)
   object,
   annotations,
   fragtk.path = NULL,
+  cells = NULL,
   outdir = tempdir(),
   cleanup = TRUE,
   verbose = TRUE,
@@ -64,6 +65,11 @@ gene annotations. If \code{NULL}, attempt to extract this from the
 
 \item{fragtk.path}{Path to \code{fragtk} executable. If NULL, try to find \code{fragtk}
 automatically.}
+
+\item{cells}{Cell barcodes, as they appear in the fragment file, to compute
+QC metrics for. If NULL, use every barcode in the file. Only used when
+\code{object} is a path to a fragment file; otherwise the cells stored in the
+fragment object are used.}
 
 \item{outdir}{Path for output directory}
 

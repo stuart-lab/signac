@@ -300,6 +300,10 @@ test_that("show methods print the expected class banners", {
       dimnames = list(c("p1", "p2", "p3", "p4"), c("M1", "M2")))
   )
   expect_output(show(m), regexp = "Motif")
+  expect_output(
+    show(atac_small_old[["peaks"]]),
+    regexp = "ChromatinAssay data.*as.GRangesAssay"
+  )
 })
 
 # Accessor functions -----------------------------------------------------------
@@ -692,6 +696,42 @@ test_that("merge.ChromatinAssay5 merges two Seurat objects", {
   expect_true(all(colnames(atac_small) %in% colnames(m)))
 })
 
+test_that("RenameCells and merge work with a fragment object holding no cells", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  set_cellless_fragments <- function(obj) {
+    frags <- CreateFragmentObject(path = fpath, cells = NULL, verbose = FALSE)
+    obj[["peaks"]] <- SetAssayData(
+      object = obj[["peaks"]], layer = "fragments", new.data = frags
+    )
+    obj
+  }
+  obj <- set_cellless_fragments(obj = atac_small)
+  expect_null(GetFragmentData(Fragments(obj[["peaks"]])[[1]], "cells"))
+
+  pk <- RenameCells(
+    object = obj[["peaks"]], new.names = paste0("x_", colnames(obj))
+  )
+  fc <- GetFragmentData(Fragments(pk)[[1]], "cells")
+  expect_equal(names(fc), paste0("x_", colnames(obj)))
+  expect_equal(unname(fc), colnames(obj))
+
+  renamed <- RenameCells(object = obj, add.cell.id = "A")
+  fc <- GetFragmentData(Fragments(renamed[["peaks"]])[[1]], "cells")
+  expect_equal(names(fc), paste0("A_", colnames(obj)))
+  expect_equal(unname(fc), colnames(obj))
+
+  obj1 <- set_cellless_fragments(obj = atac_small[, 1:50])
+  obj2 <- set_cellless_fragments(obj = atac_small[, 51:100])
+  m <- suppressWarnings(
+    merge(x = obj1, y = obj2, add.cell.ids = c("A", "B"))
+  )
+  expect_equal(ncol(m), ncol(atac_small))
+  frag.list <- Fragments(m[["peaks"]])
+  fc <- unlist(lapply(frag.list, GetFragmentData, slot = "cells"))
+  expect_setequal(names(fc), colnames(m))
+  expect_setequal(unname(fc), colnames(atac_small))
+})
+
 test_that("merge.ChromatinAssay5 with non-Chromatin object falls back to Assay5", {
   obj1 <- as(atac_small[["peaks"]], "ChromatinAssay5")
   m <- as(
@@ -716,6 +756,16 @@ test_that("as.Fragment2 carries path/hash/cells from old Fragment object", {
   new_obj <- as.Fragment2(old)
   expect_s4_class(new_obj, "Fragment2")
   expect_equal(GetFragmentData(new_obj, "file.path"), fpath)
+  expect_equal(GetFragmentData(new_obj, "cells"), c(x = "BC1", y = "BC2"))
+})
+
+test_that("as.Fragment2 drops NA cells left by v1 RenameCells after merge", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  cells <- c(x = "BC1", y = "BC2", NA, NA)
+  names(cells)[3:4] <- NA
+  old <- new(Class = "Fragment", path = fpath, hash = c("a", "b"), cells = cells)
+  new_obj <- as.Fragment2(old)
+  expect_s4_class(new_obj, "Fragment2")
   expect_equal(GetFragmentData(new_obj, "cells"), c(x = "BC1", y = "BC2"))
 })
 
@@ -1258,6 +1308,39 @@ test_that("merging objects with distinct cells from one fragment file works", {
   expect_setequal(Cells(Fragments(merged)[[1]]), colnames(merged))
 })
 
+test_that("merge hashes a fragment file shared by several objects once", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  fpath2 <- copy_fragments()
+  withr::defer(unlink(c(fpath2, paste0(fpath2, ".tbi"))))
+  cells <- colnames(atac_small)
+  make_obj <- function(path, cells.use) {
+    obj <- subset(atac_small, cells = cells.use)
+    Fragments(obj) <- CreateFragmentObject(
+      path = path, cells = cells.use,
+      validate.fragments = FALSE, verbose = FALSE
+    )
+    obj
+  }
+  o1 <- make_obj(path = fpath, cells.use = cells[1:30])
+  o2 <- make_obj(path = fpath, cells.use = cells[31:60])
+  o3 <- make_obj(path = fpath2, cells.use = cells[61:100])
+  hashed <- character()
+  local_mocked_bindings(
+    ValidateHash = function(object, verbose = TRUE, ...) {
+      hashed <<- c(hashed, GetFragmentData(object = object, slot = "file.path"))
+      TRUE
+    }
+  )
+  merged <- merge(o1, list(o2, o3))
+  expect_length(hashed, 2)
+  expect_setequal(
+    normalizePath(path = hashed), normalizePath(path = c(fpath, fpath2))
+  )
+  expect_setequal(
+    unlist(lapply(Fragments(merged), Cells)), colnames(merged)
+  )
+})
+
 # merge, subset, GetAssayData, constructors -------------------
 
 # Helper: two GRangesAssays with identical cell names, each linked to its own
@@ -1609,4 +1692,650 @@ test_that("subset.Motif works on a PWM-only Motif object", {
   expect_equal(names(GetMotifData(s, slot = "pwm")), "M1")
   s <- subset(m, features = c("p1", "p2"))
   expect_equal(names(GetMotifData(s, slot = "pwm")), c("M1", "M2"))
+})
+
+# Fragment objects kept through subset and RenameCells ------------------------
+
+# atac_small with a fragment object whose file has been deleted
+make_missing_fragments <- function() {
+  fpath <- copy_fragments()
+  obj <- atac_small
+  Fragments(obj) <- CreateFragmentObject(
+    path = fpath, cells = colnames(obj),
+    validate.fragments = FALSE, verbose = FALSE
+  )
+  file.remove(fpath, paste0(fpath, ".tbi"))
+  return(obj)
+}
+
+test_that("subset and RenameCells keep fragments when the file is missing", {
+  obj <- make_missing_fragments()
+  cells <- colnames(obj)
+  expect_false(ValidateHash(Fragments(obj)[[1]], verbose = FALSE))
+
+  res <- subset(obj, cells = cells[1:10])
+  expect_equal(length(Fragments(res)), 1)
+  expect_equal(Cells(Fragments(res)[[1]]), cells[1:10])
+
+  res <- obj[, cells[11:20]]
+  expect_equal(length(Fragments(res)), 1)
+  expect_equal(Cells(Fragments(res)[[1]]), cells[11:20])
+
+  res <- subset(obj[["peaks"]], cells = 1:5)
+  expect_equal(Cells(Fragments(res)[[1]]), cells[1:5])
+
+  res <- RenameCells(obj, add.cell.id = "a")
+  expect_equal(length(Fragments(res)), 1)
+  expect_equal(Cells(Fragments(res)[[1]]), paste0("a_", cells))
+  # the barcodes in the fragment file are unchanged
+  expect_equal(
+    unname(GetFragmentData(Fragments(res)[[1]], slot = "cells")), cells
+  )
+
+  res <- RenameCells(obj[["peaks"]], new.names = paste0("b_", cells))
+  expect_equal(Cells(Fragments(res)[[1]]), paste0("b_", cells))
+})
+
+test_that("merge succeeds when a fragment file is missing", {
+  obj <- make_missing_fragments()
+  # merge validates each fragment file and drops invalid ones
+  expect_warning(
+    merged <- merge(obj, atac_small, add.cell.ids = c("x", "y")),
+    regexp = "not valid"
+  )
+  expect_equal(ncol(merged), 2 * ncol(atac_small))
+  expect_equal(length(Fragments(merged)), 0)
+})
+
+test_that("subset and RenameCells do not hash fragment files", {
+  obj <- atac_small
+  Fragments(obj) <- make_fragments()
+  cells <- colnames(obj)
+  local_mocked_bindings(
+    ValidateHash = function(...) stop("ValidateHash called")
+  )
+  res <- subset(obj, cells = cells[1:10])
+  expect_equal(Cells(Fragments(res)[[1]]), cells[1:10])
+  res <- obj[, cells[1:10]]
+  expect_equal(Cells(Fragments(res)[[1]]), cells[1:10])
+  res <- RenameCells(obj, add.cell.id = "a")
+  expect_equal(Cells(Fragments(res)[[1]]), paste0("a_", cells))
+  res <- RenameCells(obj[["peaks"]], new.names = paste0("b_", cells))
+  expect_equal(Cells(Fragments(res)[[1]]), paste0("b_", cells))
+})
+
+test_that("merge hashes each fragment file once and keeps cell names", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  fpath2 <- copy_fragments()
+  withr::defer(unlink(c(fpath2, paste0(fpath2, ".tbi"))))
+  o1 <- atac_small
+  Fragments(o1) <- CreateFragmentObject(
+    path = fpath, cells = colnames(o1),
+    validate.fragments = FALSE, verbose = FALSE
+  )
+  o2 <- atac_small
+  Fragments(o2) <- CreateFragmentObject(
+    path = fpath2, cells = colnames(o2),
+    validate.fragments = FALSE, verbose = FALSE
+  )
+  n.hash <- 0
+  validate.hash <- ValidateHash
+  local_mocked_bindings(
+    ValidateHash = function(...) {
+      n.hash <<- n.hash + 1
+      validate.hash(...)
+    }
+  )
+  merged <- merge(o1, o2, add.cell.ids = c("x", "y"))
+  expect_equal(n.hash, 2)
+  frags <- Fragments(merged)
+  expect_equal(length(frags), 2)
+  expect_equal(Cells(frags[[1]]), paste0("x_", colnames(atac_small)))
+  expect_equal(Cells(frags[[2]]), paste0("y_", colnames(atac_small)))
+  expect_setequal(unlist(lapply(frags, Cells)), colnames(merged))
+})
+
+test_that("RenameCells drops fragment cells that are not in the assay", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  obj <- atac_small[["peaks"]]
+  cells <- colnames(obj)
+  # store a fragment object holding an extra cell, bypassing Fragments<-
+  frag.cells <- c(cells, "extra")
+  names(frag.cells) <- frag.cells
+  methods::slot(obj, "fragments") <- list(CreateFragmentObject(
+    path = fpath, cells = frag.cells,
+    validate.fragments = FALSE, verbose = FALSE
+  ))
+  res <- RenameCells(obj, new.names = paste0("a_", cells))
+  expect_equal(Cells(Fragments(res)[[1]]), paste0("a_", cells))
+})
+
+test_that("Fragments<- errors when the fragment file has changed", {
+  fpath <- copy_fragments()
+  withr::defer(unlink(c(fpath, paste0(fpath, ".tbi"))))
+  frags <- CreateFragmentObject(
+    path = fpath, cells = colnames(atac_small),
+    validate.fragments = FALSE, verbose = FALSE
+  )
+  obj <- atac_small
+  cat("x\n", file = fpath, append = TRUE)
+  expect_error(Fragments(obj) <- frags, regexp = "Invalid Fragment object")
+  file.remove(fpath)
+  expect_error(Fragments(obj) <- frags, regexp = "Invalid Fragment object")
+})
+
+test_that("SetAssayData sets split and user-defined data layers", {
+  objs <- SplitLayerObjects()
+  assay <- objs$split[["peaks"]]
+  new.counts <- LayerData(object = assay, layer = "counts.1") * 2
+  res <- SetAssayData(object = assay, layer = "counts.1", new.data = new.counts)
+  expect_identical(
+    object = Layers(object = res), expected = Layers(object = assay)
+  )
+  expect_identical(
+    object = LayerData(object = res, layer = "counts.1"),
+    expected = new.counts
+  )
+  expect_identical(
+    object = LayerData(object = res, layer = "counts.2"),
+    expected = LayerData(object = assay, layer = "counts.2")
+  )
+  # through the Seurat object
+  new.counts <- LayerData(object = assay, layer = "counts.2") * 3
+  obj <- SetAssayData(
+    object = objs$split, assay = "peaks", layer = "counts.2",
+    new.data = new.counts
+  )
+  expect_identical(
+    object = LayerData(object = obj[["peaks"]], layer = "counts.2"),
+    expected = new.counts
+  )
+  # a user-defined layer name on a joined assay
+  joined <- objs$joined[["peaks"]]
+  res <- SetAssayData(
+    object = joined, layer = "mylayer",
+    new.data = LayerData(object = joined, layer = "counts")
+  )
+  expect_true("mylayer" %in% Layers(object = res))
+  expect_s4_class(object = res, class = "GRangesAssay")
+  # Signac-specific layers
+  res <- SetAssayData(
+    object = joined, layer = "ranges", new.data = granges(x = joined)
+  )
+  expect_identical(object = granges(x = res), expected = granges(x = joined))
+  expect_error(
+    object = SetAssayData(object = joined, layer = "ranges", new.data = 1),
+    regexp = "Must provide a GRanges object"
+  )
+  expect_error(
+    object = SetAssayData(object = joined, layer = "annotation", new.data = 1),
+    regexp = "Must provide a GRanges object"
+  )
+})
+
+test_that("as.GRangesAssay renames motif rows and keeps genome for v1 assays", {
+  old <- atac_small_old[["peaks"]]
+  res <- as.GRangesAssay(old)
+  expect_true(all(rownames(Motifs(res)) %in% rownames(res)))
+  expect_equal(nrow(Motifs(res)), nrow(res))
+  sub <- suppressWarnings(subset(res, features = rownames(res)[1:10]))
+  expect_equal(rownames(Motifs(sub)), rownames(res)[1:10])
+  # genome from the old seqinfo slot
+  expect_equal(unique(genome(res)), "hg19")
+  expect_equal(
+    seqlengths(res)[["chr1"]],
+    seqlengths(old@seqinfo)[["chr1"]]
+  )
+
+  # a stored seqinfo that does not cover the ranges is ignored, even with the
+  # same number of sequences, so chromosomes are never renamed
+  old.seqs <- unique(as.character(seqnames(old@ranges)))
+  bad <- old
+  bad@seqinfo <- Seqinfo(
+    seqnames = paste0(old.seqs, "_other"), genome = "hg19"
+  )
+  expect_warning(res <- as.GRangesAssay(bad), regexp = "seqinfo")
+  expect_equal(
+    as.character(seqnames(granges(res))),
+    as.character(seqnames(old@ranges))
+  )
+  expect_equal(rownames(res), as.character(granges(res)))
+})
+
+test_that("v1 objects with a missing fragment file can be upgraded", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  cells <- colnames(atac_small)
+  hash <- unname(tools::md5sum(c(fpath, paste0(fpath, ".tbi"))))
+  old.frag <- new(
+    Class = "Fragment",
+    path = file.path(tempdir(), "moved", "fragments.tsv.gz"),
+    hash = hash,
+    cells = stats::setNames(cells, cells)
+  )
+  expect_warning(new.frag <- as.Fragment2(old.frag), regexp = "UpdatePath")
+  expect_s4_class(new.frag, "Fragment2")
+  # a fragment file that exists but has no index gets a different message
+  unindexed <- tempfile(fileext = ".tsv.gz")
+  file.copy(from = fpath, to = unindexed)
+  unindexed.frag <- old.frag
+  unindexed.frag@path <- unindexed
+  expect_warning(as.Fragment2(unindexed.frag), regexp = "not indexed")
+  # the path can be updated after the upgrade
+  updated <- UpdatePath(object = new.frag, new.path = fpath, verbose = FALSE)
+  expect_equal(
+    GetFragmentData(updated, "file.path"),
+    normalizePath(fpath)
+  )
+
+  old <- atac_small_old[["peaks"]]
+  old@fragments <- list(old.frag)
+  expect_warning(res <- as.GRangesAssay(old), regexp = "UpdatePath")
+  expect_equal(length(Fragments(res)), 1)
+  expect_setequal(Cells(Fragments(res)[[1]]), cells)
+})
+
+test_that("fragment lists sharing a file keep cell names when named", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  cells <- colnames(atac_small)
+  f1 <- CreateFragmentObject(
+    path = fpath, cells = cells[1:50],
+    validate.fragments = FALSE, verbose = FALSE
+  )
+  f2 <- CreateFragmentObject(
+    path = fpath, cells = cells[51:100],
+    validate.fragments = FALSE, verbose = FALSE
+  )
+  res <- SetAssayData(
+    atac_small[["peaks"]], layer = "fragments",
+    new.data = list(a = f1, b = f2)
+  )
+  expect_equal(length(Fragments(res)), 1)
+  expect_setequal(Cells(Fragments(res)[[1]]), cells)
+
+  counts <- LayerData(atac_small, layer = "counts", assay = "peaks")
+  res <- CreateGRangesAssay(
+    counts = counts, fragments = list(a = f1, b = f2), verbose = FALSE
+  )
+  expect_setequal(Cells(Fragments(res)[[1]]), cells)
+})
+
+test_that("Annotation<- NULL removes the annotation", {
+  pk <- atac_small[["peaks"]]
+  Annotation(pk) <- NULL
+  expect_null(Annotation(pk))
+  pk <- SetAssayData(
+    atac_small[["peaks"]], layer = "annotation", new.data = NULL
+  )
+  expect_null(Annotation(pk))
+  obj <- atac_small
+  Annotation(obj) <- NULL
+  expect_null(Annotation(obj))
+})
+
+test_that("CreateGRangesAssay replaces underscores in counts and data", {
+  gr <- GRanges(
+    seqnames = c(
+      "chr1_KI270706v1_random", "chr1", "chr1", "chr2",
+      "chr1_KI270706v1_random"
+    ),
+    ranges = IRanges(
+      start = c(100, 300, 500, 1, 1000),
+      end = c(200, 400, 600, 50, 2000)
+    )
+  )
+  m <- matrix(
+    data = rep(1:4, length.out = 100), nrow = 5,
+    dimnames = list(as.character(gr), paste0("c", 1:20))
+  )
+  # counts and data share the same feature names
+  res <- suppressWarnings(
+    CreateChromatinAssay5(counts = m, data = m, verbose = FALSE)
+  )
+  expect_equal(dim(res), c(5, 20))
+  expect_warning(
+    res <- CreateGRangesAssay(
+      counts = m, data = m, ranges = gr, verbose = FALSE
+    ),
+    regexp = "underscores"
+  )
+  expect_equal(dim(res), c(5, 20))
+  expect_equal(granges(res), gr)
+
+  # data only, with counts = NULL
+  res <- suppressWarnings(
+    CreateGRangesAssay(counts = NULL, data = m, ranges = gr, verbose = FALSE)
+  )
+  expect_equal(dim(res), c(5, 20))
+  expect_equal(granges(res), gr)
+
+  # a list of matrices with ranges
+  res <- suppressWarnings(CreateGRangesAssay(
+    counts = list(a = m[, 1:10], b = m[, 11:20]),
+    ranges = gr,
+    verbose = FALSE
+  ))
+  expect_equal(dim(res), c(5, 20))
+  expect_true(all(c("counts.a", "counts.b") %in% Layers(res)))
+  expect_equal(granges(res), gr)
+
+  # ranges that do not match the input features error
+  expect_error(
+    suppressWarnings(
+      CreateGRangesAssay(counts = m, ranges = gr[1:4], verbose = FALSE)
+    ),
+    regexp = "does not match"
+  )
+})
+
+test_that("subset keeps fragments and RegionAggregation in sync with cells", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  cells <- colnames(atac_small)
+  pk <- atac_small[["peaks"]]
+  Fragments(pk) <- CreateFragmentObject(
+    path = fpath, cells = cells, validate.fragments = FALSE, verbose = FALSE
+  )
+  ra <- CreateRegionAggregationObject(
+    mat = matrix(1, 100, 11),
+    regions = GRanges("chr1", IRanges(1, 1)),
+    upstream = 5, downstream = 5, name = "TF", cells = cells
+  )
+  methods::slot(pk, "region.aggregation") <- list(ra)
+
+  # selecting layers removes the cells held only in the other layers
+  sp <- SplitAssayInterleaved(assay = pk)
+  res <- suppressWarnings(subset(sp, layers = c("counts.x", "data.x")))
+  expect_equal(ncol(res), 50)
+  expect_setequal(Cells(Fragments(res)[[1]]), colnames(res))
+  expect_setequal(slot(RegionAggr(res)[[1]], "cells"), colnames(res))
+
+  # an empty cell selection keeps every cell, as in SeuratObject
+  res <- subset(pk, cells = rep(FALSE, ncol(pk)))
+  expect_equal(ncol(res), ncol(pk))
+  expect_equal(length(RegionAggr(res)), 1)
+  expect_equal(slot(RegionAggr(res)[[1]], "cells"), cells)
+  expect_setequal(Cells(Fragments(res)[[1]]), cells)
+
+  # out-of-range numeric indices are dropped
+  res <- suppressWarnings(subset(pk, cells = c(1, 200)))
+  expect_equal(colnames(res), cells[1])
+  expect_equal(slot(RegionAggr(res)[[1]], "cells"), cells[1])
+  expect_equal(Cells(Fragments(res)[[1]]), cells[1])
+
+  # a numeric selection that is entirely out of range keeps every cell
+  res <- suppressWarnings(subset(pk, cells = 200:210))
+  expect_equal(ncol(res), ncol(pk))
+  expect_equal(slot(RegionAggr(res)[[1]], "cells"), cells)
+  expect_setequal(Cells(Fragments(res)[[1]]), cells)
+})
+
+test_that("subset keeps motifs in sync when only layers change features", {
+  fnames <- paste0("chr1:", seq(1, 5001, 1000), "-", seq(500, 5500, 1000))
+  m <- matrix(
+    data = rep(1:4, length.out = 60), nrow = 6,
+    dimnames = list(fnames, paste0("c", 1:10))
+  )
+  # the second layer holds one feature that is not in the first layer
+  assay <- CreateChromatinAssay5(
+    counts = list(a = m[1:5, 1:5], b = m[, 6:10]), verbose = FALSE
+  )
+  motif.data <- Matrix::Matrix(
+    data = 1, nrow = 6, ncol = 2, sparse = TRUE,
+    dimnames = list(fnames, c("M1", "M2"))
+  )
+  Motifs(assay) <- CreateMotifObject(data = motif.data)
+  res <- suppressWarnings(subset(assay, layers = "counts.a"))
+  expect_equal(nrow(res), 5)
+  expect_equal(rownames(Motifs(res)), rownames(res))
+})
+
+# RegionAggregation, Motif and Fragment methods --------------------------------
+
+# a RegionAggregation object named TF1 for the given cells
+make_tf1_agg <- function(
+  cells,
+  upstream = 5L,
+  regions = GRanges("chr1", IRanges(100, 100))
+) {
+  ncols <- upstream + 5L + width(x = regions)[1]
+  mat <- matrix(
+    1, nrow = length(cells), ncol = ncols, dimnames = list(cells, NULL)
+  )
+  CreateRegionAggregationObject(
+    mat = mat, regions = regions,
+    upstream = upstream, downstream = 5L, name = "TF1"
+  )
+}
+
+test_that("overwrite = TRUE keeps every same-name object in new.data", {
+  obj <- SetAssayData(
+    object = atac_small[["peaks"]],
+    layer = "region.aggregation",
+    new.data = make_tf1_agg(cells = c("c1", "c2"))
+  )
+  # two incompatible TF1 objects, which cannot be merged into one
+  new.data <- list(
+    make_tf1_agg(cells = "c3"),
+    make_tf1_agg(cells = "c4", upstream = 6L)
+  )
+  expect_warning(
+    obj <- SetAssayData(
+      object = obj, layer = "region.aggregation",
+      new.data = new.data, overwrite = TRUE
+    ),
+    regexp = "Overwriting RegionAggregation for 'TF1'"
+  )
+  ragg <- RegionAggr(object = obj)
+  expect_length(ragg, 2)
+  expect_setequal(
+    unlist(x = lapply(X = ragg, FUN = function(x) x@cells)), c("c3", "c4")
+  )
+})
+
+test_that("SetAssayData rejects same-name RegionAggregation of another width", {
+  obj <- SetAssayData(
+    object = atac_small[["peaks"]],
+    layer = "region.aggregation",
+    new.data = make_tf1_agg(cells = c("c1", "c2"))
+  )
+  wide <- make_tf1_agg(
+    cells = "c3", regions = GRanges("chr1", IRanges(100, 101))
+  )
+  expect_error(
+    SetAssayData(object = obj, layer = "region.aggregation", new.data = wide),
+    regexp = "different widths"
+  )
+})
+
+test_that("SetAssayData reports invalid fragments and region aggregations", {
+  obj <- atac_small[["peaks"]]
+  expect_error(
+    SetAssayData(object = obj, layer = "fragments", new.data = "a"),
+    regexp = "not a Fragment object"
+  )
+  expect_error(
+    SetAssayData(
+      object = obj, layer = "region.aggregation", new.data = matrix(1)
+    ),
+    regexp = "not a RegionAggregation object"
+  )
+  # NULL removes the fragment objects
+  obj <- SetAssayData(object = obj, layer = "fragments", new.data = NULL)
+  expect_length(Fragments(object = obj), 0)
+})
+
+test_that("Fragment objects without cell information survive subsetting", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  frags <- CreateFragmentObject(path = fpath, verbose = FALSE)
+  expect_identical(subset(x = frags), frags)
+  expect_identical(subset(x = frags, cells = "AAAC"), frags)
+  # cells = NULL keeps every cell of a fragment object with cell information
+  frags.cells <- make_fragments()
+  expect_identical(subset(x = frags.cells), frags.cells)
+  obj <- SetAssayData(
+    object = atac_small[["peaks"]], layer = "fragments", new.data = frags
+  )
+  obj <- suppressWarnings(subset(x = obj, cells = colnames(x = obj)[1:10]))
+  expect_length(Fragments(object = obj), 1)
+})
+
+test_that("subset of Fragment and RegionAggregation leaves cells unmodified", {
+  cells <- colnames(x = atac_small)[1:5]
+  cells.before <- cells
+  invisible(subset(x = make_fragments(), cells = cells))
+  expect_identical(cells, cells.before)
+  expect_null(attributes(x = cells))
+  agg.cells <- "c1"
+  invisible(subset(x = make_tf1_agg(cells = c("c1", "c2")), cells = agg.cells))
+  expect_null(attributes(x = agg.cells))
+})
+
+test_that("CreateMotifObject checks motif names against the data matrix", {
+  pwm <- list(M1 = matrix(0.25, 4, 4), M2 = matrix(0.25, 4, 4))
+  # data matrix without column names
+  mat <- matrix(0, 2, 2, dimnames = list(c("p1", "p2"), NULL))
+  expect_error(
+    CreateMotifObject(data = mat, pwm = pwm),
+    regexp = "inconsistent"
+  )
+  mat <- matrix(0, 2, 2, dimnames = list(c("p1", "p2"), c("M1", "M2")))
+  # an empty PWM list is accepted
+  expect_s4_class(CreateMotifObject(data = mat, pwm = list()), "Motif")
+  # motif names can be given without PWMs
+  m <- CreateMotifObject(data = mat, motif.names = list(M1 = "a", M2 = "b"))
+  expect_equal(
+    GetMotifData(object = m, slot = "motif.names"), list(M1 = "a", M2 = "b")
+  )
+  expect_error(
+    CreateMotifObject(data = mat, motif.names = list(M1 = "a")),
+    regexp = "does not match the number of motifs"
+  )
+})
+
+test_that("CreateMotifObject keeps user motif names for a PFMatrixList", {
+  skip_if_not_installed("TFBSTools")
+  pfm.mat <- matrix(1L, 4, 4, dimnames = list(c("A", "C", "G", "T")))
+  pfm <- TFBSTools::PFMatrixList(
+    TFBSTools::PFMatrix(ID = "M1", name = "n1", profileMatrix = pfm.mat),
+    TFBSTools::PFMatrix(ID = "M2", name = "n2", profileMatrix = pfm.mat),
+    use.names = TRUE
+  )
+  mat <- matrix(0, 2, 2, dimnames = list(c("p1", "p2"), c("M1", "M2")))
+  m <- CreateMotifObject(
+    data = mat, pwm = pfm, motif.names = list(M1 = "user1", M2 = "user2")
+  )
+  expect_equal(
+    GetMotifData(object = m, slot = "motif.names"),
+    list(M1 = "user1", M2 = "user2")
+  )
+  # names stored in the PFMatrixList are used when none are given
+  m <- CreateMotifObject(data = mat, pwm = pfm)
+  expect_equal(
+    GetMotifData(object = m, slot = "motif.names"),
+    list(M1 = "n1", M2 = "n2")
+  )
+})
+
+test_that("[ subsets PWM-only Motif objects by position and logical", {
+  pwm <- list(M1 = matrix(0.25, 4, 4), M2 = matrix(0.25, 4, 4))
+  m <- CreateMotifObject(pwm = pwm)
+  expect_equal(names(GetMotifData(object = m[, 2], slot = "pwm")), "M2")
+  expect_equal(
+    names(GetMotifData(object = m[, c(TRUE, FALSE)], slot = "pwm")), "M1"
+  )
+  expect_error(m[, TRUE], regexp = "subset motifs")
+  # motifs with a data matrix
+  motifs <- GetAssayData(object = atac_small[["peaks"]], layer = "motifs")
+  sub <- motifs[1:5, 1:3]
+  expect_equal(dim(x = sub), c(5L, 3L))
+  expect_equal(colnames(x = sub), colnames(x = motifs)[1:3])
+  expect_equal(dim(x = motifs[1:5, ]), c(5L, ncol(x = motifs)))
+})
+
+test_that("RenameCells.RegionAggregation rejects duplicated or NA names", {
+  agg <- make_tf1_agg(cells = c("c1", "c2"))
+  expect_error(
+    RenameCells(object = agg, new.names = c(c1 = "x", c2 = "x")),
+    regexp = "duplicated"
+  )
+  expect_error(
+    RenameCells(object = agg, new.names = c(c1 = NA, c2 = "y")),
+    regexp = "NA"
+  )
+  renamed <- RenameCells(object = agg, new.names = c(c1 = "x", c2 = "y"))
+  expect_equal(renamed@cells, c("x", "y"))
+})
+
+test_that("RegionAggregation validity rejects a malformed upstream", {
+  make <- function(upstream) {
+    new(
+      Class = "RegionAggregation",
+      matrix = matrix(0, 1, 11),
+      regions = GRanges("chr1", IRanges(100, 100)),
+      upstream = upstream,
+      downstream = 5L,
+      name = "TF1",
+      expected = rep(1, 11),
+      cells = "c1"
+    )
+  }
+  for (bad in list(integer(0), NA_integer_, c(5L, 5L))) {
+    expect_error(make(upstream = bad), regexp = "single non-missing integer")
+  }
+  expect_s4_class(make(upstream = 5L), "RegionAggregation")
+})
+
+test_that("SetMotifData.Motif validates the modified object", {
+  motifs <- GetAssayData(object = atac_small[["peaks"]], layer = "motifs")
+  expect_error(
+    SetMotifData(object = motifs, slot = "positions", new.data = list(1, 2)),
+    regexp = "GRanges"
+  )
+})
+
+test_that("Fragment2 validity rejects malformed cell information", {
+  expect_error(
+    new(
+      Class = "Fragment2", file.path = "a", file.index = "b", hash = "c",
+      cells = c("a", "b"), seqlevels = NULL
+    ),
+    regexp = "named vector"
+  )
+  expect_error(
+    new(
+      Class = "Fragment2", file.path = "a", file.index = "b", hash = "c",
+      cells = c(x = "a", x = "b"), seqlevels = NULL
+    ),
+    regexp = "only once"
+  )
+  expect_s4_class(
+    new(
+      Class = "Fragment2", file.path = "a", file.index = "b", hash = "c",
+      cells = c(x = "a", y = "b"), seqlevels = NULL
+    ),
+    "Fragment2"
+  )
+})
+
+test_that("CheckBias accepts a complete hexamer vector", {
+  hexamers <- do.call(
+    what = paste0,
+    args = expand.grid(rep(x = list(c("A", "C", "G", "T")), 6))
+  )
+  bias <- setNames(rep(1, 4096), hexamers)
+  expect_null(Signac:::CheckBias(bias = bias))
+  expect_match(Signac:::CheckBias(bias = bias[-1]), regexp = "each hexamer")
+})
+
+test_that("merge of GRangesAssays warns only when feature sets differ", {
+  a <- atac_small[["peaks"]]
+  expect_no_warning(
+    m <- merge(x = a, y = a, add.cell.ids = c("a", "b"))
+  )
+  a.sub <- suppressWarnings(
+    expr = subset(x = a, features = rownames(x = a)[1:50])
+  )
+  expect_warning(
+    merge(x = a.sub, y = a, add.cell.ids = c("a", "b")),
+    regexp = "different feature sets"
+  )
 })

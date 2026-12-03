@@ -350,3 +350,211 @@ test_that("filterCells and splitFragments copy lines byte-for-byte", {
     groupCommand(fpath, NULL, 0, FALSE)
   )
 })
+
+test_that("line and cell counts must be non-negative whole numbers", {
+  for (bad in list(-1, -1L, NA_integer_, NA_real_, NA, 2.5, NaN, -Inf)) {
+    expect_error(
+      groupCommand(fpath, NULL, bad, FALSE),
+      "max_lines must be a non-negative whole number",
+      info = format(bad)
+    )
+    expect_error(
+      validateCells(fpath, all_cells, 1, bad, FALSE),
+      "max_lines must be a non-negative whole number",
+      info = format(bad)
+    )
+    expect_error(
+      validateCells(fpath, all_cells, bad, 0, FALSE),
+      "find_n must be a non-negative whole number",
+      info = format(bad)
+    )
+  }
+  expect_error(
+    validateCells(fpath, all_cells, Inf, 0, FALSE),
+    "find_n must be a non-negative whole number"
+  )
+  expect_error(
+    CountFragments(fpath, max_lines = -5, verbose = FALSE),
+    "max_lines must be a non-negative whole number, got -5"
+  )
+  # Inf means no limit; integer and double counts are equivalent
+  expect_identical(
+    groupCommand(fpath, NULL, Inf, FALSE),
+    groupCommand(fpath, NULL, 0, FALSE)
+  )
+  expect_identical(
+    groupCommand(fpath, NULL, 100L, FALSE),
+    expected_counts(frag_df[1:100, ])
+  )
+  expect_true(validateCells(fpath, all_cells, 0L, 0L, FALSE))
+  expect_false(validateCells(fpath, all_cells, length(all_cells), 10L, FALSE))
+})
+
+test_that("a final line without a newline is not joined to the next file", {
+  no_nl <- write_gz(paste(frag_lines[1:3], collapse = "\n"))
+  with_nl <- write_gz(frag_text(frag_lines[4:6]))
+  outdir <- tempfile(pattern = "split", tmpdir = tempdir())
+  dir.create(outdir)
+  for (f in c(no_nl, with_nl)) {
+    splitFragments(
+      f, all_cells, rep("a", length(all_cells)), "a",
+      paste0(outdir, .Platform$file.sep), "", 256L, TRUE, FALSE
+    )
+  }
+  expect_identical(readLines(file.path(outdir, "a.bed")), frag_lines[1:6])
+  # filterCells output also ends with a newline
+  tf <- tempfile(tmpdir = tempdir())
+  filterCells(no_nl, tf, all_cells, 256L, FALSE)
+  expect_identical(
+    readBin(tf, "raw", file.size(tf)),
+    charToRaw(frag_text(frag_lines[1:3]))
+  )
+})
+
+test_that("lines containing NUL bytes are an error for every reader", {
+  nul_mid <- c(
+    charToRaw(paste0(frag_lines[1], "\n", frag_lines[2])), as.raw(0),
+    charToRaw(paste0("junk\n", frag_lines[3], "\n"))
+  )
+  # NUL in the final line, which has no trailing newline
+  nul_last <- c(
+    charToRaw(paste0(frag_lines[1], "\n", frag_lines[2])), as.raw(0),
+    charToRaw("junk")
+  )
+  # NUL as the first byte of a line shorter than the previous line
+  nul_start <- c(
+    charToRaw(paste0(frag_lines[1], "\t", strrep("x", 100), "\n")),
+    as.raw(0), charToRaw(paste0(frag_lines[2], "\n"))
+  )
+  for (bytes in list(nul_mid, nul_last, nul_start)) {
+    path <- tempfile(pattern = "frags", tmpdir = tempdir(), fileext = ".gz")
+    con <- gzfile(path, open = "wb")
+    writeBin(object = bytes, con = con)
+    close(con = con)
+    expect_error(groupCommand(path, NULL, 0, FALSE), "Line 2 .*NUL byte")
+    expect_error(
+      validateCells(path, all_cells, length(all_cells) + 1, 0, FALSE),
+      "Line 2 .*NUL byte"
+    )
+    expect_error(
+      filterCells(path, tempfile(tmpdir = tempdir()), all_cells, 256L, FALSE),
+      "Line 2 .*NUL byte"
+    )
+    outdir <- tempfile(pattern = "split", tmpdir = tempdir())
+    dir.create(outdir)
+    expect_error(
+      splitFragments(
+        path, all_cells, rep("a", length(all_cells)), "a",
+        paste0(outdir, .Platform$file.sep), "", 256L, FALSE, FALSE
+      ),
+      "Line 2 .*NUL byte"
+    )
+  }
+})
+
+test_that("lines of varying length are not mistaken for NUL bytes", {
+  # long and short lines alternate, up to a line that exactly fills the
+  # 256 byte buffer, so that stale buffer contents would be detected
+  pad <- function(n) paste0(frag_lines[1], "\t", strrep("x", n))
+  lines <- c(
+    pad(255 - nchar(frag_lines[1]) - 2), frag_lines[2], pad(100),
+    frag_lines[3], pad(255 - nchar(frag_lines[1]) - 2), frag_lines[4]
+  )
+  expect_identical(nchar(lines[1]), 254L)
+  path <- write_gz(paste(lines, collapse = "\n"))
+  tf <- tempfile(tmpdir = tempdir())
+  filterCells(path, tf, all_cells, 256L, FALSE)
+  expect_identical(readLines(tf), lines)
+  cl <- unique(frag_df$cb[1:4])
+  expect_true(validateCells(path, cl, length(cl), 0, FALSE))
+})
+
+test_that("read counts that cannot be represented exactly are an error", {
+  max_exact <- "9007199254740992"  # 2^53
+  ok <- groupCommand(
+    write_gz(frag_text(paste0("chr1\t100\t200\tCELL\t", max_exact))),
+    NULL, 0, FALSE
+  )
+  expect_identical(ok$reads_count, 2^53)
+  expect_error(
+    groupCommand(
+      write_gz(frag_text(c(
+        paste0("chr1\t100\t200\tCELL\t", max_exact),
+        "chr1\t100\t200\tCELL\t1"
+      ))),
+      NULL, 0, FALSE
+    ),
+    "Line 2 .*total read count for cell 'CELL' exceeds 2\\^53"
+  )
+  expect_error(
+    groupCommand(
+      write_gz(frag_text(rep("chr1\t1\t2\tA\t9223372036854775807", 2))),
+      NULL, 0, FALSE
+    ),
+    "Line 1 .*invalid read count"
+  )
+})
+
+test_that("line length error only suggests buffer_length where it can be set", {
+  long <- write_gz(frag_text(paste0(frag_lines[1], strrep("x", 5000))))
+  err <- tryCatch(groupCommand(long, NULL, 0, FALSE), error = identity)
+  expect_match(conditionMessage(err), "longer than the read buffer")
+  expect_false(grepl("buffer_length", conditionMessage(err)))
+  err <- tryCatch(validateCells(long, "a", 1, 0, FALSE), error = identity)
+  expect_match(conditionMessage(err), "longer than the read buffer")
+  expect_false(grepl("buffer_length", conditionMessage(err)))
+  expect_error(
+    filterCells(long, tempfile(tmpdir = tempdir()), all_cells, 256L, FALSE),
+    "increase buffer_length"
+  )
+})
+
+test_that("splitFragments opens one file per distinct identity", {
+  outdir <- tempfile(pattern = "split", tmpdir = tempdir())
+  dir.create(outdir)
+  cl <- all_cells[1:10]
+  id <- rep(c("a", "b"), 5)
+  msgs <- capture.output(
+    res <- splitFragments(
+      fpath, cl, id, c("a", "b", "a"),
+      paste0(outdir, .Platform$file.sep), "", 256L, FALSE, TRUE
+    ),
+    type = "message"
+  )
+  expect_equal(res, 0)
+  expect_true(any(grepl("Splitting into 2 files", msgs)))
+  for (g in c("a", "b")) {
+    expect_identical(
+      readLines(file.path(outdir, paste0(g, ".bed"))),
+      frag_lines[frag_df$cb %in% cl[id == g]]
+    )
+  }
+})
+
+test_that("splitFragments reports why an output file cannot be opened", {
+  skip_on_os("windows")
+  missing_dir <- file.path(tempdir(), "does", "not", "exist", "")
+  expect_error(
+    splitFragments(fpath, all_cells[1], "a", "a",
+                   missing_dir, "", 256L, FALSE, FALSE),
+    "Cannot open output file for writing: .*a\\.bed \\(.+\\)"
+  )
+})
+
+test_that("progress messages count the lines processed", {
+  skip_on_cran()
+  # the first progress message is printed after 1,000,000 lines, not 999,999
+  n_lines <- 999999
+  path <- write_gz(frag_text(rep(frag_lines[1], n_lines)))
+  msgs <- capture.output(
+    res <- filterCells(path, tempfile(tmpdir = tempdir()), "none", 256L, TRUE),
+    type = "message"
+  )
+  expect_false(any(grepl("1 million", msgs)))
+  path <- write_gz(frag_text(rep(frag_lines[1], n_lines + 1)))
+  msgs <- capture.output(
+    res <- filterCells(path, tempfile(tmpdir = tempdir()), "none", 256L, TRUE),
+    type = "message"
+  )
+  expect_true(any(grepl("1 million", msgs)))
+})

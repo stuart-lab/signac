@@ -1072,12 +1072,13 @@ SumOverLayers <- function(object, layer = NULL, cells, FUN) {
   total <- NULL
   cells.found <- character(length = 0L)
   for (l in layers) {
-    layer.cells <- intersect(x = cells, y = Cells(x = object, layer = l))
+    # in stored order, as returned by LayerData()
+    layer.cells <- intersect(x = Cells(x = object, layer = l), y = cells)
     if (length(x = layer.cells) == 0) {
       next
     }
     cells.found <- c(cells.found, layer.cells)
-    mat <- LayerData(object = object, layer = l)[, layer.cells, drop = FALSE]
+    mat <- LayerData(object = object, layer = l, cells = layer.cells)
     res <- as.matrix(x = FUN(mat, layer.cells))
     total <- total %||% zeros(res = res)
     idx <- match(x = rownames(x = mat), table = features)
@@ -1086,9 +1087,9 @@ SumOverLayers <- function(object, layer = NULL, cells, FUN) {
   CheckCellsPresent(cells = cells, present = cells.found, layers = layers)
   if (is.null(x = total)) {
     # no cells: call FUN on an empty matrix to get the number of columns
-    mat <- LayerData(object = object, layer = layers[1L])[
-      , integer(length = 0L), drop = FALSE
-    ]
+    mat <- LayerData(
+      object = object, layer = layers[1L], cells = character(length = 0L)
+    )
     total <- zeros(res = as.matrix(x = FUN(mat, character(length = 0L))))
   }
   return(total)
@@ -1118,23 +1119,35 @@ SumOverLayers <- function(object, layer = NULL, cells, FUN) {
 #' @importFrom Matrix sparseMatrix
 GetLayerData <- function(object, layer = NULL, features = NULL, cells = NULL) {
   layers <- MatchLayers(object = object, layer = layer)
-  if (length(x = layers) == 1) {
-    mat <- LayerData(object = object, layer = layers)
-    if (!is.null(x = features)) {
-      features <- features[features %in% rownames(x = mat)]
-      if (!identical(x = features, y = rownames(x = mat))) {
-        mat <- mat[features, , drop = FALSE]
-      }
-    }
-    if (!is.null(x = cells)) {
-      CheckCellsPresent(
-        cells = cells, present = colnames(x = mat), layers = layers
-      )
-      if (!identical(x = cells, y = colnames(x = mat))) {
-        mat <- mat[, cells, drop = FALSE]
-      }
+  # LayerData() copies the layer, so subset it while reading. It returns
+  # features and cells in stored order
+  read.layer <- function(l, features, cells) {
+    mat <- LayerData(
+      object = object,
+      layer = l,
+      features = if (length(x = features) > 0) features,
+      cells = cells
+    )
+    if (!identical(x = rownames(x = mat), y = features) ||
+        !identical(x = colnames(x = mat), y = cells)) {
+      mat <- mat[features, cells, drop = FALSE]
     }
     return(mat)
+  }
+  if (length(x = layers) == 1) {
+    layer.features <- Features(x = object, layer = layers)
+    features <- features %||% layer.features
+    features <- features[features %in% layer.features]
+    if (is.null(x = cells)) {
+      cells <- Cells(x = object, layer = layers)
+    } else {
+      CheckCellsPresent(
+        cells = cells,
+        present = Cells(x = object, layer = layers),
+        layers = layers
+      )
+    }
+    return(read.layer(l = layers, features = features, cells = cells))
   }
   # requested features present in any of the layers, in assay order if NULL
   select.features <- function(layers) {
@@ -1174,7 +1187,7 @@ GetLayerData <- function(object, layer = NULL, features = NULL, cells = NULL) {
     # StitchMatrix cannot combine layers with no cells
     features <- select.features(layers = layers)
     layer.mats <- lapply(X = layers, FUN = function(l) {
-      LayerData(object = object, layer = l)
+      LayerData(object = object, layer = l, cells = character(length = 0L))
     })
     mat <- sparseMatrix(
       i = integer(length = 0L),
@@ -1211,10 +1224,12 @@ GetLayerData <- function(object, layer = NULL, features = NULL, cells = NULL) {
   features <- select.features(layers = layers)
   if (length(x = features) == 0) {
     # StitchMatrix cannot build an empty feature map
-    mats <- lapply(X = layers, FUN = function(l) {
-      mat <- LayerData(object = object, layer = l)
-      mat[integer(length = 0L), intersect(x = cells, y = colnames(x = mat)),
-          drop = FALSE]
+    mats <- lapply(X = seq_along(along.with = layers), FUN = function(i) {
+      read.layer(
+        l = layers[i],
+        features = character(length = 0L),
+        cells = intersect(x = cells, y = layer.cells[has.cells][[i]])
+      )
     })
     mat <- do.call(what = cbind, args = unname(obj = unify.bpcells(mats)))
     return(mat[, cells, drop = FALSE])
@@ -1224,9 +1239,7 @@ GetLayerData <- function(object, layer = NULL, features = NULL, cells = NULL) {
   # StitchMatrix names the rows and columns of each layer by position, so
   # each layer must hold exactly the names in its column of the maps
   mats <- lapply(X = seq_along(along.with = layers), FUN = function(i) {
-    LayerData(object = object, layer = layers[i])[
-      rowmap[[i]], colmap[[i]], drop = FALSE
-    ]
+    read.layer(l = layers[i], features = rowmap[[i]], cells = colmap[[i]])
   })
   mats <- unify.bpcells(mats = mats)
   mat <- StitchMatrix(
@@ -1305,7 +1318,7 @@ PadMissingCells <- function(mat, cells) {
 globalVariables(
   names = c(
     "start", "end", "seqnames", "strand", "gene_biotype", "gene_name",
-    "gene_id", "tx_id"
+    "gene_id"
   ),
   package = "Signac"
 )
@@ -1599,51 +1612,6 @@ GetFragmentsInRegion <- function(tabix, region, cells = NULL) {
   return(reads)
 }
 
-# Run groupCommand for the first n lines, convert the cell barcodes in the file
-# to the cell names that appear in the fragment object, and subset the output to
-# cells present in the fragment object
-#
-# Every cell in the fragment file will be present in the output dataframe. If
-# the cell information is not set, every cell barcode that appears in the first
-# n lines will be present.
-#
-# @param fragments A Fragment object
-# @param n Number of lines to read from the beginning of the fragment file
-# @param verbose Display messages
-#
-# @return Returns a data.frame
-ExtractFragments <- function(fragments, n = NULL, verbose = TRUE) {
-  fpath <- GetFragmentData(object = fragments, slot = "file.path")
-  if (isRemote(x = fpath)) {
-    stop("Remote fragment files not supported")
-  }
-  fpath <- normalizePath(path = fpath, mustWork = TRUE)
-  cells <- GetFragmentData(object = fragments, slot = "cells")
-  if (!is.null(x = cells)) {
-    cells.use <- as.character(x = cells)
-  } else {
-    cells.use <- NULL
-  }
-  verbose <- as.logical(x = verbose)
-  n <- n %||% 0
-  n <- as.numeric(x = n)
-  n <- round(x = n, digits = 0)
-  counts <- groupCommand(
-    fragments = fpath,
-    some_whitelist_cells = cells.use,
-    max_lines = n,
-    verbose = verbose
-  )
-  # convert cell names
-  if (!is.null(x = cells)) {
-    # every cell will be present in the output, even if 0 counts
-    converter <- names(x = cells)
-    names(x = converter) <- cells
-    counts$CB <- converter[counts$CB]
-  }
-  return(counts)
-}
-
 # convert region argument to genomic coordinates
 # region can be a string, name of a gene, or GRanges object
 FindRegion <- function(
@@ -1901,15 +1869,11 @@ FragtkVersion <- function(fragtk.path) {
 #
 # @param fragtk.path Path to the fragtk executable. If NULL, look up fragtk on
 # the PATH.
-# @param min_version Minimum required fragtk version, given as a string. If
-# NULL, the version is not checked.
 #
 # @return Returns the path to the fragtk executable
 #
-fragtk_pathcheck <- function(
-  fragtk.path = NULL,
-  min_version = FRAGTK_MIN_VERSION
-) {
+fragtk_pathcheck <- function(fragtk.path = NULL) {
+  min_version <- FRAGTK_MIN_VERSION
   fragtk.path <- fragtk.path %||% unname(obj = Sys.which(names = "fragtk"))
   if (nchar(x = fragtk.path) == 0) {
     stop(
@@ -1929,9 +1893,6 @@ fragtk_pathcheck <- function(
       "fragtk exists but is not executable: ", fragtk.path,
       call. = FALSE
     )
-  }
-  if (is.null(x = min_version)) {
-    return(fragtk.path)
   }
   found.version <- FragtkVersion(fragtk.path = fragtk.path)
   if (is.null(x = found.version)) {
@@ -2033,7 +1994,6 @@ MultiGetReadsInRegion <- function(
 # @param cells Which cells to include in the matrix. If NULL, use all cells in
 # the cellmap
 # @param tabix.file A \code{\link[Rsamtools]{TabixFile}} object.
-# @param verbose Display messages
 #' @importFrom Matrix sparseMatrix
 #' @importFrom Rsamtools TabixFile
 #' @importMethodsFrom GenomicRanges width start end
@@ -2043,21 +2003,17 @@ SingleFileCutMatrix <- function(
   seqmap,
   region,
   tabix.file,
-  cells = NULL,
-  verbose = TRUE
+  cells = NULL
 ) {
   # if multiple regions supplied, must be the same width
   cells <- cells %||% names(x = cellmap)
-  if (length(x = region) == 0) {
-    return(NULL)
-  }
   fragments <- GetReadsInRegion(
     region = region,
     cellmap = cellmap,
     seqmap = seqmap,
     cells = cells,
     tabix.file = tabix.file,
-    verbose = verbose
+    verbose = FALSE
   )
   start.lookup <- start(x = region)
   names(start.lookup) <- seq_along(region)
@@ -2103,12 +2059,10 @@ SingleFileCutMatrix <- function(
 #
 # @param object A Seurat object
 # @param region A GRanges object containing the region of interest
-# @param assay A name of assay to use. Must be a \code{\link{ChromatinAssay}}
-# containing a list of \code{\link{Fragment}} objects.
+# @param assay Name of assay to use. Must be a ChromatinAssay5 containing a
+# list of Fragment2 objects.
 # @param cells Which cells to include in the matrix. If NULL (default), use all
 # cells in the object
-# @param group.by Name of grouping variable to use
-# @param verbose Display messages
 # @return Returns a sparse matrix
 #' @importFrom SeuratObject DefaultAssay
 #' @importFrom Rsamtools TabixFile
@@ -2116,10 +2070,8 @@ SingleFileCutMatrix <- function(
 CutMatrix <- function(
   object,
   region,
-  group.by = NULL,
   assay = NULL,
-  cells = NULL,
-  verbose = TRUE
+  cells = NULL
 ) {
   # run SingleFileCutMatrix for each fragment file and combine results
   assay <- assay %||% DefaultAssay(object = object)
@@ -2166,8 +2118,7 @@ CutMatrix <- function(
         cellmap = cellmap,
         seqmap = seqmap,
         tabix.file = tabix.file,
-        cells = cells,
-        verbose = FALSE
+        cells = cells
       )
       # append rather than assigning at i, which would leave NULL entries for
       # the files that were skipped and break the Reduce below
@@ -2181,33 +2132,21 @@ CutMatrix <- function(
 
 # Generate cut matrix for many regions
 #
-# Run CutMatrix on multiple regions and add them together.
-# Assumes regions are pre-aligned.
+# For each fragment file, count Tn5 insertions per cell summed over a set of
+# pre-aligned regions (via SingleFileCutMatrix), then rbind the per-file
+# matrices (each file contributes different cells).
 #
-# @param object A Seurat object
+# @param object A ChromatinAssay5 object
 # @param regions A set of GRanges
-# @param group.by Name of grouping variable to use
-# @param fragments A list of Fragment objects
-# @param assay Name of the assay to use
 # @param cells Vector of cells to include
-# @param verbose Display messages
 #' @importFrom Rsamtools TabixFile
-#' @importFrom SeuratObject DefaultAssay
 #' @importFrom GenomeInfoDb keepSeqlevels
 MultiRegionCutMatrix <- function(
   object,
   regions,
-  group.by = NULL,
-  fragments = NULL,
-  assay = NULL,
-  cells = NULL,
-  verbose = FALSE
+  cells = NULL
 ) {
-  if (inherits(x = object, what = "Seurat")) {
-    assay <- assay %||% DefaultAssay(object = object)
-    object <- object[[assay]]
-  }
-  fragments <- fragments %||% Fragments(object = object)
+  fragments <- Fragments(object = object)
   res <- list()
   if (length(x = fragments) == 0) {
     stop("No fragment files present in assay")
@@ -2247,8 +2186,7 @@ MultiRegionCutMatrix <- function(
       seqmap = seqmap,
       tabix.file = tabix.file,
       region = regions.use,
-      cells = cells.use,
-      verbose = verbose
+      cells = cells.use
     )
     close(con = tabix.file)
     # append rather than assigning at i, so that skipped files do not leave
@@ -2266,16 +2204,14 @@ MultiRegionCutMatrix <- function(
 # For a set of aligned genomic ranges, find the total number of
 # integration sites per cell per base.
 #
-# @param object A Seurat object
+# @param object A ChromatinAssay5 object
 # @param regions A GRanges object
-# @param assay Name of the assay to use
 # @param cells Which cells to include. If NULL, use all cells
 # @param verbose Display messages
 #' @importMethodsFrom GenomicRanges strand
 CreateRegionPileupMatrix <- function(
   object,
   regions,
-  assay = NULL,
   cells = NULL,
   verbose = TRUE
 ) {
@@ -2294,9 +2230,7 @@ CreateRegionPileupMatrix <- function(
   cut.matrix.plus <- MultiRegionCutMatrix(
     regions = plus.strand,
     object = object,
-    assay = assay,
-    cells = cells,
-    verbose = FALSE
+    cells = cells
   )
   if (verbose) {
     message("Finding - strand cut sites")
@@ -2304,9 +2238,7 @@ CreateRegionPileupMatrix <- function(
   cut.matrix.minus <- MultiRegionCutMatrix(
     regions = minus.strand,
     object = object,
-    assay = assay,
-    cells = cells,
-    verbose = FALSE
+    cells = cells
   )
 
   # reverse minus strand and add together
@@ -2387,8 +2319,7 @@ GroupTotalCounts <- function(object, assay, groups) {
 # group name. Should be the total number of counts in each group (see
 # \code{GroupTotalCounts}).
 # @param normalize Perform sequencing depth and cell count normalization
-# @param scale.factor Scaling factor to use. If NULL (default), will use the
-# median normalization factor for all the groups.
+# @param scale.factor Scaling factor to use. Required when normalize = TRUE.
 ApplyMatrixByGroup <- function(
   mat,
   groups,
@@ -2439,7 +2370,6 @@ ApplyMatrixByGroup <- function(
   )
 
   if (normalize) {
-    scale.factor <- scale.factor %||% median(x = group.scale.factors)
     # match() rather than name indexing so that an NA group finds its
     # scale factor
     gsf <- group.scale.factors[
@@ -2457,14 +2387,10 @@ ApplyMatrixByGroup <- function(
 # Create a single dataframe from list of character vectors
 #
 # @param reads List of character vectors (the output of \code{\link{scanTabix}})
-# @param record.ident Add a column recording which region the reads overlapped
-# with
 #' @importFrom stringi stri_split_fixed
 #' @importFrom S4Vectors elementNROWS
-TabixOutputToDataFrame <- function(reads, record.ident = TRUE) {
-  if (record.ident) {
-    nrep <- elementNROWS(x = reads)
-  }
+TabixOutputToDataFrame <- function(reads) {
+  nrep <- elementNROWS(x = reads)
   original_names <- names(reads)
   reads <- unlist(x = reads, use.names = FALSE)
   if (length(x = reads) == 0 || is.null(x = original_names)) {
@@ -2496,40 +2422,8 @@ TabixOutputToDataFrame <- function(reads, record.ident = TRUE) {
     check.rows = FALSE,
     check.names = FALSE
   )
-  if (record.ident) {
-    df$ident <- rep(x = seq_along(along.with = nrep), nrep)
-  }
+  df$ident <- rep(x = seq_along(along.with = nrep), nrep)
   return(df)
-}
-
-# Extract delimiter information from a string.
-#
-# From Seurat
-#
-# Parses a string (usually a cell name) and extracts fields based on a delimiter
-#
-# @param string String to parse.
-# @param field Integer(s) indicating which field(s) to extract. Can be a vector
-# multiple numbers.
-# @param delim Delimiter to use, set to underscore by default.
-#
-# @return A new string, that parses out the requested fields, and (if multiple),
-# rejoins them with the same delimiter
-#' @importFrom stringi stri_split_fixed
-#
-ExtractField <- function(string, field = 1, delim = "_") {
-  fields <- as.numeric(
-    x = unlist(x = stri_split_fixed(
-      str = as.character(x = field), pattern = ","
-    ))
-  )
-  if (length(x = fields) == 1) {
-    return(stri_split_fixed(str = string, pattern = delim)[[1]][field])
-  }
-  return(paste(
-    stri_split_fixed(str = string, pattern = delim)[[1]][fields],
-    collapse = delim
-  ))
 }
 
 # Resolve a cutoff value, interpreting "q<n>" strings as the nth percentile of
@@ -2714,11 +2608,6 @@ SparseRowVar <- function(x) {
   return(rowSums(x = (x - rowMeans(x = x))^2) / (dim(x = x)[2] - 1))
 }
 
-#' @importMethodsFrom Matrix t
-SparseColVar <- function(x) {
-  return(SparseRowVar(x = t(x = x)))
-}
-
 # Replace non-zero entries in a sparse entries with non-zero ranks
 #
 # This method creates a rank matrix for a sparse matrix X using the following
@@ -2785,13 +2674,13 @@ SparsifiedRanks <- function(X) {
   return(X.ranks)
 }
 
-SparseSpearmanCor <- function(X, Y = NULL, cov = FALSE) {
+SparseSpearmanCor <- function(X, Y = NULL) {
   # Get sparsified ranks
   rankX <- SparsifiedRanks(X = X)
   if (is.null(Y)) {
     # Calculate pearson correlation on rank matrices
-    return(corSparse(X = rankX, cov = cov))
+    return(corSparse(X = rankX))
   }
   rankY <- SparsifiedRanks(X = Y)
-  return(corSparse(X = rankX, Y = rankY, cov = cov))
+  return(corSparse(X = rankX, Y = rankY))
 }

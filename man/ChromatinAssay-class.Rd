@@ -19,7 +19,8 @@ genomic location of features in the object}
 
 \item{\code{motifs}}{A \link[=Motif-class]{Motif} object}
 
-\item{\code{fragments}}{A list of \link[=Fragment2-class]{Fragment2} objects.}
+\item{\code{fragments}}{A list of legacy \code{Fragment} objects (converted to
+\link[=Fragment2-class]{Fragment2} objects by \code{\link[=as.GRangesAssay]{as.GRangesAssay()}})}
 
 \item{\code{seqinfo}}{A \code{\link[Seqinfo:Seqinfo]{Seqinfo::Seqinfo()}} object containing basic
 information about the genome sequence used.}
@@ -28,11 +29,11 @@ information about the genome sequence used.}
 genomic annotations. This should be a GRanges object with the following
 columns:
 \itemize{
-\item tx_id: Transcript ID
-\item gene_name: Gene name
-\item gene_id: Gene ID
-\item gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")
-\item type: Annotation type (e.g. "exon", "gap")
+\item \code{tx_id}: Transcript ID
+\item \code{gene_name}: Gene name
+\item \code{gene_id}: Gene ID
+\item \code{gene_biotype}: Gene biotype (e.g. "protein_coding", "lincRNA")
+\item \code{type}: Annotation type (e.g. "exon", "gap")
 }}
 
 \item{\code{bias}}{A vector containing Tn5 integration bias information

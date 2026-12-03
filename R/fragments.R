@@ -47,13 +47,13 @@ head.Fragment2 <- function(x, n = 6L, ...) {
 header <- function(x) {
   fpath <- GetFragmentData(object = x, slot = "file.path")
   con <- file(fpath, "r")
+  on.exit(expr = close(con = con), add = TRUE)
   header_lines <- character()
   while (TRUE) {
     line <- readLines(con, n = 1)
     if (length(line) == 0 || !startsWith(line, "#")) break
     header_lines <- c(header_lines, line)
   }
-  close(con)
   return(header_lines)
 }
 
@@ -180,25 +180,21 @@ FilterCells <- function(
   }
   verbose <- as.logical(x = verbose)
   tf <- tempfile(pattern = "filtercells", tmpdir = tempdir(), fileext = "")
+  on.exit(expr = unlink(x = tf), add = TRUE)
   buffer_length <- as.integer(x = buffer_length)
-  filtered <- filterCells(
+  # filterCells() signals its own errors
+  filterCells(
     fragments = fragments,
     keep_cells = cells,
     outfile = tf,
     buffer_length = buffer_length,
     verbose = verbose
   )
-  if (filtered == 1) {
-    stop("Error filtering fragment file (see message above): the file could ",
-         "not be opened or a line exceeded buffer_length (", buffer_length,
-         "). Increase buffer_length if lines are longer than this.")
-  }
   # bgzip and index output
   if (verbose) {
     message("\nCompressing filtered file")
   }
   bgzip(file = tf, dest = outfile, overwrite = TRUE)
-  file.remove(tf)
   if (verbose) {
     message("Indexing fragment file")
   }
@@ -212,6 +208,10 @@ FilterCells <- function(
 #' originating from different files will be appended to the same file for one
 #' group of cell identities.
 #'
+#' Output files are named after the groups, with spaces and path separators
+#' replaced by underscores. Cells with a missing (`NA`) group are not
+#' written to any file.
+#'
 #' @param object A Seurat object
 #' @param assay Name of assay to use
 #' @param group.by Name of grouping variable to group cells by
@@ -224,7 +224,8 @@ FilterCells <- function(
 #' TRUE, an additional numeric suffix will be added to each file (eg, .1, .2).
 #' @param append If splitting multiple fragment files, append cells from the
 #' same group (eg cluster) to the same file. Note that this can cause the output
-#' file to be unsorted.
+#' file to be unsorted. Existing output files are always overwritten, not
+#' appended to.
 #' @param verbose Display messages
 #'
 #' @importFrom SeuratObject DefaultAssay
@@ -249,19 +250,18 @@ SplitFragments <- function(
     group.by = group.by,
     idents = idents
   )
-  # replace space with underscore
+  groups <- SanitizeGroupNames(groups = groups)
+  groups <- groups[!is.na(x = groups)]
   cells <- names(x = groups)
-  groups <- gsub(pattern = " ", replacement = "_", x = groups)
-  groups <- gsub(pattern = .Platform$file.sep, replacement = "_", x = groups)
-  names(x = groups) <- cells
   buffer_length <- as.integer(x = buffer_length)
   file.suffix <- as.character(x = file.suffix)
   idents <- as.character(x = unname(obj = groups))
   unique_idents <- unique(x = idents)
   outdir <- normalizePath(path = outdir, mustWork = TRUE)
 
-  # split cells from each fragment file
-  # append to existing file when more than one fragment file used
+  # split cells from each fragment file. The first file written overwrites any
+  # existing output, and later files append to it when append = TRUE
+  written <- FALSE
   for (i in seq_along(along.with = frags)) {
     if (!append && (length(x = frags) > 1)) {
       suffix.use <- paste0(file.suffix, ".", i)
@@ -274,6 +274,11 @@ SplitFragments <- function(
     } else {
       # convert cell names
       cellmap <- GetFragmentData(object = frags[[i]], slot = "cells")
+      if (is.null(x = cellmap)) {
+        # no cell map: the assay cell names match the fragment file barcodes
+        cellmap <- colnames(x = object[[assay]])
+        names(x = cellmap) <- cellmap
+      }
       cell.in.frag <- cells %in% names(x = cellmap)
       cells.use <- cellmap[cells[cell.in.frag]]
       idents.use <- as.character(x = unname(obj = groups[names(x = cells.use)]))
@@ -290,25 +295,51 @@ SplitFragments <- function(
       if (verbose) {
         message("Processing file ", fragpath)
       }
-      splitfiles <- splitFragments(
+      splitFragments(
         fragments = fragpath,
         outdir = paste0(outdir, .Platform$file.sep),
         suffix = suffix.use,
-        append = append,
+        append = append && written,
         cells = frag.cell.name,
         idents = idents.use,
         unique_idents = unique_idents,
         buffer_length = buffer_length,
         verbose = verbose
       )
+      written <- TRUE
       if (verbose) {
         message("\n")
       }
-      if (splitfiles == 1) {
-        stop("Error: cannot open requested file")
-      }
     }
   }
+}
+
+# Sanitize group names for use as file names
+#
+# Replaces spaces and path separators with underscores, and errors if two
+# groups would map to the same file. Shared by SplitFragments and ExportBigwig
+# so that their file names agree.
+#
+# @param groups A (named) vector or factor of group names. NA is kept as NA.
+# @return A named character vector of sanitized group names
+SanitizeGroupNames <- function(groups) {
+  cells <- names(x = groups)
+  groups <- as.character(x = groups)
+  clean <- gsub(pattern = " ", replacement = "_", x = groups)
+  clean <- gsub(pattern = .Platform$file.sep, replacement = "_", x = clean)
+  original <- unique(x = groups[!is.na(x = groups)])
+  sanitized <- clean[match(x = original, table = groups)]
+  collide <- sanitized %in% sanitized[duplicated(x = sanitized)]
+  if (any(collide)) {
+    stop(
+      "Group names ", paste(sQuote(x = original[collide]), collapse = ", "),
+      " would be written to the same file after replacing spaces and path ",
+      "separators with underscores. Rename the groups so that they are ",
+      "distinct."
+    )
+  }
+  names(x = clean) <- cells
+  return(clean)
 }
 
 #' Validate cells present in fragment file
@@ -355,6 +386,22 @@ ValidateCells <- function(
     return(TRUE)
   }
   max.lines <- max.lines %||% 0
+  if (
+    !is.numeric(x = tolerance) || length(x = tolerance) != 1 ||
+      is.na(x = tolerance) || tolerance < 0 || tolerance > 1
+  ) {
+    stop("tolerance must be a single number between 0 and 1", call. = FALSE)
+  }
+  if (
+    !is.numeric(x = max.lines) || length(x = max.lines) != 1 ||
+      is.na(x = max.lines) || max.lines < 0 ||
+      max.lines != round(x = max.lines)
+  ) {
+    stop(
+      "max.lines must be NULL or a single non-negative whole number",
+      call. = FALSE
+    )
+  }
   filepath <- GetFragmentData(object = object, slot = "file.path")
   # if remote, return TRUE. This must be checked before normalizePath, which
   # errors on a remote path
@@ -379,6 +426,11 @@ ValidateCells <- function(
 
 #' Validate hashes for Fragment object
 #'
+#' Returns `TRUE` if the MD5 hashes of the fragment file and index match
+#' those stored in the object, or if the fragment file is remote. Returns
+#' `FALSE` if the files are missing, the hashes differ, or the object stores
+#' no hash.
+#'
 #' @param object A [Fragment2-class] object
 #' @param verbose Display messages
 #' @param ... Arguments passed to other methods. Ignored.
@@ -396,12 +448,16 @@ ValidateHash <- function(object, verbose = TRUE, ...) {
   if (!all(file.exists(path, index.file))) {
     return(FALSE)
   }
+  # objects created from a remote file store NA hashes
   oldhash <- GetFragmentData(object = object, slot = "hash")
+  if (length(x = oldhash) != 2 || anyNA(x = oldhash)) {
+    return(FALSE)
+  }
   if (verbose) {
     message("Computing hash")
   }
   newhash <- md5sum(files = c(path, index.file))
-  return(all(newhash == oldhash))
+  return(isTRUE(x = all(newhash == oldhash)))
 }
 
 #' Validate Fragment object
@@ -490,6 +546,7 @@ setMethod(
 #' @param value A named character vector or name of a seqlevelsStyle
 #' @describeIn Fragment2-class Set sequence levels
 #' @importFrom Seqinfo seqlevels<-
+#' @exportMethod seqlevels<-
 setReplaceMethod(
   f = "seqlevels",
   signature = "Fragment2",
@@ -514,12 +571,17 @@ setMethod(
   f = "seqlevelsStyle",
   signature = "Fragment2",
   definition = function(x) {
-    return(seqlevelsStyle(seqlevels(x = x)))
+    sl <- seqlevels(x = x)
+    if (is.null(x = sl)) {
+      stop("seqlevels information not set")
+    }
+    return(seqlevelsStyle(sl))
   }
 )
 
 #' @describeIn Fragment2-class Set sequence levels style
 #' @importFrom GenomeInfoDb seqlevelsStyle<-
+#' @exportMethod seqlevelsStyle<-
 setReplaceMethod(
   f = "seqlevelsStyle",
   signature = "Fragment2",
@@ -560,8 +622,17 @@ setMethod(
         names(x = current.vec) <- value
       }
     } else {
-      # map names
+      # map names. As for GRanges, unknown seqlevels are ignored with a warning
       old.names <- names(x = current.vec)
+      invalid <- !names(x = value) %in% old.names
+      if (any(invalid)) {
+        warning(
+          "invalid seqlevels ",
+          paste(sQuote(x = names(x = value)[invalid]), collapse = ", "),
+          " ignored"
+        )
+        value <- value[!invalid]
+      }
       names(x = old.names) <- old.names
       old.names[names(value)] <- value
       names(x = current.vec) <- old.names
@@ -577,11 +648,15 @@ setMethod(
 #' object. Path must be to the same file that was used to create the fragment
 #' object. An MD5 hash will be computed using the new path and compared to the
 #' hash stored in the Fragment object to verify that the files are the same.
+#' If the object stores no hash (for example, it was created from a remote
+#' file), a warning is given and the hash of the new files is stored.
 #'
 #' @param object A [Fragment2-class] object.
 #' @param new.path Path to the fragment file.
 #' @param new.index.path Path to the fragment file index. If NULL, the index is
-#' assumed to be in the same directory as the fragment file.
+#' assumed to be in the same directory as the fragment file (for a remote
+#' file, `<new.path>.tbi`). To update only the index path, pass the current
+#' path as `new.path`.
 #' @param verbose Display messages.
 #'
 #' @concept fragments
@@ -598,17 +673,23 @@ UpdatePath <- function(
     index.file <- new.index.path %||% GetIndexFile(
       fragment = new.path, verbose = verbose
     )
-    if (!file.exists(new.path)) {
-      stop("Fragment file not found")
-    } else if (!file.exists(index.file)) {
+    if (!file.exists(index.file)) {
       stop("Fragment file not indexed")
     }
+    # store absolute paths, as CreateFragmentObject does
+    index.file <- normalizePath(path = index.file, mustWork = TRUE)
   } else {
-    index.file <- character()
+    # a remote index cannot be checked
+    index.file <- new.index.path %||% GetIndexFile(
+      fragment = new.path, verbose = verbose
+    )
   }
   old.path <- GetFragmentData(object = object, slot = "file.path")
+  old.index <- GetFragmentData(object = object, slot = "file.index")
   old.is.remote <- isRemote(x = old.path)
-  if (identical(x = old.path, y = new.path)) {
+  index.unchanged <- is.null(x = new.index.path) ||
+    identical(x = old.index, y = index.file)
+  if (identical(x = old.path, y = new.path) && index.unchanged) {
     return(object)
   }
   if (!old.is.remote && new.is.remote) {
@@ -616,6 +697,20 @@ UpdatePath <- function(
   }
   slot(object = object, name = "file.path") <- new.path
   slot(object = object, name = "file.index") <- index.file
+  old.hash <- GetFragmentData(object = object, slot = "hash")
+  if (!new.is.remote && (length(x = old.hash) != 2 || anyNA(x = old.hash))) {
+    warning(
+      "No MD5 hash stored in the Fragment object, cannot verify that the new ",
+      "file matches the original. Storing the hash of the new file."
+    )
+    if (verbose) {
+      message("Computing hash")
+    }
+    slot(object = object, name = "hash") <- unname(
+      obj = md5sum(files = c(new.path, index.file))
+    )
+    return(object)
+  }
   if (ValidateHash(object = object, verbose = verbose)) {
     return(object)
   } else {

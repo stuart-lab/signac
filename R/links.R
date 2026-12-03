@@ -29,10 +29,10 @@ GetLinkedPeaks.Seurat <- function(
 }
 
 #' @export
-#' @method GetLinkedPeaks Assay5
+#' @method GetLinkedPeaks StdAssay
 #' @concept links
 #' @rdname GetLinkedPeaks
-GetLinkedPeaks.Assay5 <- function(
+GetLinkedPeaks.StdAssay <- function(
   object,
   ...
 ) {
@@ -44,7 +44,6 @@ GetLinkedPeaks.Assay5 <- function(
 #' be returned
 #' @export
 #' @method GetLinkedPeaks ChromatinAssay5
-#' @importFrom InteractionSet anchors
 #' @concept links
 #' @rdname GetLinkedPeaks
 GetLinkedPeaks.ChromatinAssay5 <- function(
@@ -62,9 +61,11 @@ GetLinkedPeaks.ChromatinAssay5 <- function(
     stop("No links present in assay. Run LinkPeaks first.")
   }
   gene.names <- LinkGeneNames(links = lnk)
-  lnk.keep <- lnk[(abs(x = lnk$score) > min.abs.score) &
-                    gene.names %in% features]
-  return(unique(x = as.character(x = anchors(x = lnk.keep)$first)))
+  peak.names <- LinkPeakNames(links = lnk)
+  # drop links with a missing score rather than producing an NA index
+  lnk.keep <- !is.na(x = lnk$score) & (abs(x = lnk$score) > min.abs.score) &
+    gene.names %in% features
+  return(unique(x = peak.names[lnk.keep]))
 }
 
 #' @param assay Name of assay to use. If NULL, use the default assay
@@ -94,10 +95,10 @@ GetLinkedGenes.Seurat <- function(
 }
 
 #' @export
-#' @method GetLinkedGenes Assay5
+#' @method GetLinkedGenes StdAssay
 #' @concept links
 #' @rdname GetLinkedGenes
-GetLinkedGenes.Assay5 <- function(
+GetLinkedGenes.StdAssay <- function(
   object,
   ...
 ) {
@@ -109,7 +110,6 @@ GetLinkedGenes.Assay5 <- function(
 #' be returned
 #' @export
 #' @method GetLinkedGenes ChromatinAssay5
-#' @importFrom InteractionSet anchors
 #' @concept links
 #' @rdname GetLinkedGenes
 GetLinkedGenes.ChromatinAssay5 <- function(
@@ -126,9 +126,11 @@ GetLinkedGenes.ChromatinAssay5 <- function(
   if (length(x = lnk) == 0) {
     stop("No links present in assay. Run LinkPeaks first.")
   }
-  pknames <- as.character(x = anchors(x = lnk)$first)
+  pknames <- LinkPeakNames(links = lnk)
   gene.names <- LinkGeneNames(links = lnk)
-  lnk.keep <- (abs(x = lnk$score) > min.abs.score) & pknames %in% features
+  # drop links with a missing score rather than producing an NA index
+  lnk.keep <- !is.na(x = lnk$score) & (abs(x = lnk$score) > min.abs.score) &
+    pknames %in% features
   return(unique(x = gene.names[lnk.keep]))
 }
 
@@ -143,16 +145,16 @@ GetLinkedGenes.ChromatinAssay5 <- function(
 #' @param conns A dataframe containing co-accessible elements. This would
 #' usually be the output of `run_cicero` or
 #' `assemble_connections`. Specifically, this should be a
-#' dataframe where the first column contains the genomic coordinates of the
-#' first element in the linked pair of elements, with chromosome, start, end
-#' coordinates separated by "-" characters. The second column should be the
-#' second element in the linked pair, formatted in the same way as the first
-#' column. A third column should contain the co-accessibility scores.
+#' dataframe with `Peak1` and `Peak2` columns containing the genomic
+#' coordinates of the two linked elements, and a `coaccess` column containing
+#' the co-accessibility scores. Coordinates can be given as `chr:start-end`,
+#' `chr-start-end` or `chr_start_end` (the format used by Cicero).
+#' Chromosome names containing `-` or `_` are supported.
 #' @param ccans This is optional, but if supplied should be a dataframe
 #' containing the cis-co-accessibility network (CCAN) information generated
 #' by `generate_ccans`. Specifically, this should be a
-#' dataframe containing the name of the peak in the first column, and the
-#' CCAN that it belongs to in the second column.
+#' dataframe with a `Peak` column containing the name of the peak, formatted
+#' as in `conns`, and a `CCAN` column containing the CCAN that it belongs to.
 #' @param threshold Threshold for retaining a coaccessible site. Links with
 #' a value less than or equal to this threshold will be discarded.
 #'
@@ -166,6 +168,25 @@ ConnectionsToLinks <- function(
   ccans = NULL,
   threshold = 0
 ) {
+  missing.cols <- setdiff(
+    x = c("Peak1", "Peak2", "coaccess"),
+    y = colnames(x = conns)
+  )
+  if (length(x = missing.cols) > 0) {
+    stop(
+      "conns is missing required column(s): ",
+      paste(missing.cols, collapse = ", ")
+    )
+  }
+  if (!is.null(x = ccans)) {
+    missing.cols <- setdiff(x = c("Peak", "CCAN"), y = colnames(x = ccans))
+    if (length(x = missing.cols) > 0) {
+      stop(
+        "ccans is missing required column(s): ",
+        paste(missing.cols, collapse = ", ")
+      )
+    }
+  }
   # add group information
   if (!is.null(x = ccans)) {
     ccan.lookup <- ccans$CCAN
@@ -193,11 +214,60 @@ ConnectionsToLinks <- function(
   conns <- conns[conns$coaccess > threshold, ]
 
   # create ginteractions
-  gi <- GInteractions(GRanges(conns$Peak1), GRanges(conns$Peak2))
+  gi <- GInteractions(
+    PeakStringsToGRanges(x = conns$Peak1),
+    PeakStringsToGRanges(x = conns$Peak2)
+  )
   gi$score <- conns$coaccess
   gi$group <- conns$group
 
   return(gi)
+}
+
+# Convert peak name strings to a GRanges object
+#
+# Accepts `chr:start-end`, `chr-start-end` and `chr_start_end`. The start and
+# end are taken from the last two separators, so chromosome names containing
+# `-`, `_` or `:` are kept intact.
+#
+# @param x A character vector (or factor) of peak names.
+# @return A GRanges object with one range per element of `x`.
+PeakStringsToGRanges <- function(x) {
+  x <- as.character(x = x)
+  # forms that GRanges() parses itself (chr:start-end, optionally stranded)
+  granges.form <- "^[^:]+:[0-9]+([-.]{1,2}[0-9]+)?(:[-+*])?$"
+  sep.form <- "^(.+)[_-]([0-9]+)[_-]([0-9]+)$"
+  is.granges <- grepl(pattern = granges.form, x = x)
+  convert <- !is.granges & grepl(pattern = sep.form, x = x)
+  bad <- !(is.granges | convert)
+  if (any(bad)) {
+    stop(
+      "Could not parse peak coordinates: ",
+      paste(head(x = unique(x = x[bad]), n = 3), collapse = ", "),
+      ". Peaks should be formatted as chr:start-end, chr-start-end or ",
+      "chr_start_end.",
+      call. = FALSE
+    )
+  }
+  if (!any(convert)) {
+    return(GRanges(x))
+  }
+  part <- function(i) {
+    sub(pattern = sep.form, replacement = paste0("\\", i), x = x[convert])
+  }
+  converted <- GRanges(
+    seqnames = part(i = 1),
+    ranges = IRanges(
+      start = as.numeric(x = part(i = 2)),
+      end = as.numeric(x = part(i = 3))
+    )
+  )
+  if (all(convert)) {
+    return(converted)
+  }
+  # the two sets usually share no sequences, which c() warns about
+  gr <- suppressWarnings(expr = c(GRanges(x[!convert]), converted))
+  return(gr[order(c(which(x = !convert), which(x = convert)))])
 }
 
 
@@ -242,7 +312,6 @@ ConnectionsToLinks <- function(
 #' @importFrom S4Vectors mcols queryHits subjectHits
 #' @importFrom InteractionSet GInteractions
 #' @importFrom Matrix rowSums sparseMatrix
-#' @importFrom SeuratObject LayerData Layers
 #' @importFrom stats ave
 #'
 #' @noRd
@@ -283,49 +352,36 @@ FindCandidateLinks <- function(
   }
 
   .add_peak_gene_overlap_info <- function(df, peaks, gene.body.coords, gene.key) {
-    df$frac_peak_in_gene <- 0
-
-    if (nrow(df) == 0 || length(gene.body.coords) == 0) {
-      return(df)
-    }
-
     gene.body.values <- as.character(
       mcols(gene.body.coords)[[gene.key]]
     )
 
     body.index <- match(as.character(df$gene), gene.body.values)
-    ok <- !is.na(body.index)
 
-    if (any(ok)) {
-      peak.ranges <- peaks[df$peak_index[ok]]
-      body.ranges <- gene.body.coords[body.index[ok]]
+    peak.ranges <- peaks[df$peak_index]
+    body.ranges <- gene.body.coords[body.index]
 
-      same.seq <- as.character(seqnames(peak.ranges)) ==
-        as.character(seqnames(body.ranges))
+    same.seq <- as.character(seqnames(peak.ranges)) ==
+      as.character(seqnames(body.ranges))
 
-      overlap.start <- pmax(
-        start(peak.ranges),
-        start(body.ranges)
-      )
-      overlap.end <- pmin(
-        end(peak.ranges),
-        end(body.ranges)
-      )
+    overlap.start <- pmax(
+      start(peak.ranges),
+      start(body.ranges)
+    )
+    overlap.end <- pmin(
+      end(peak.ranges),
+      end(body.ranges)
+    )
 
-      overlap.width <- ifelse(
-        same.seq,
-        pmax(0L, overlap.end - overlap.start + 1L),
-        0L
-      )
+    overlap.width <- ifelse(
+      same.seq,
+      pmax(0L, overlap.end - overlap.start + 1L),
+      0L
+    )
 
-      df$frac_peak_in_gene[ok] <- overlap.width / width(peak.ranges)
-    }
+    df$frac_peak_in_gene <- overlap.width / width(peak.ranges)
 
     df
-  }
-
-  if (!inherits(object[[peak.assay]], "GRangesAssay")) {
-    stop("The requested peak assay is not a GRangesAssay")
   }
 
   if (!is.null(x = min.distance)) {
@@ -362,16 +418,29 @@ FindCandidateLinks <- function(
     }
   }
 
-  if (!(peak.layer %in% Layers(object[[peak.assay]]))) {
-    stop("Requested peak layer not found")
-  }
+  # error early if either layer is missing
+  MatchLayers(object = object[[peak.assay]], layer = peak.layer)
+  MatchLayers(object = object[[expression.assay]], layer = expression.layer)
 
-  if (!(expression.layer %in% Layers(object[[expression.assay]]))) {
-    stop("Requested expression layer not found")
+  # match cells between the two assays by name
+  cells.use <- intersect(
+    x = Cells(x = object[[peak.assay]]),
+    y = Cells(x = object[[expression.assay]])
+  )
+  if (length(x = cells.use) == 0) {
+    stop("No cells are shared between the peak and expression assays")
   }
-
-  peak.data <- LayerData(object[[peak.assay]], layer = peak.layer)
-  expression.data <- LayerData(object[[expression.assay]], layer = expression.layer)
+  peak.data <- GetLayerData(
+    object = object[[peak.assay]],
+    layer = peak.layer,
+    features = rownames(x = object[[peak.assay]]),
+    cells = cells.use
+  )
+  expression.data <- GetLayerData(
+    object = object[[expression.assay]],
+    layer = expression.layer,
+    cells = cells.use
+  )
 
   peaks.keep <- rowSums(peak.data > 0) >= min.cells
   genes.keep <- names(which(rowSums(expression.data > 0) >= min.cells))
@@ -387,9 +456,12 @@ FindCandidateLinks <- function(
   if (nrow(expression.data) == 0) stop("No genes pass min.cells / genes.use filtering")
 
   genes <- rownames(expression.data)
-  peaks <- granges(object[[peak.assay]])[peaks.keep]
+  peaks <- granges(object[[peak.assay]])[
+    match(
+      x = rownames(x = peak.data), table = rownames(x = object[[peak.assay]])
+    )
+  ]
   peak.names <- rownames(peak.data)
-  if (is.null(peak.names)) peak.names <- as.character(peaks)
 
   gene.body.coords <- GetGeneRanges(ranges = gene.coords.input)
 
@@ -466,6 +538,7 @@ FindCandidateLinks <- function(
     fix = "start"
   )
 
+  # peaks are unstranded: match transcripts on either strand
   outer.hits <- findOverlaps(
     query = peaks,
     subject = Extend(
@@ -473,7 +546,8 @@ FindCandidateLinks <- function(
       upstream = distance,
       downstream = distance
     ),
-    type = "any"
+    type = "any",
+    ignore.strand = TRUE
   )
 
   if (length(outer.hits) == 0) {
@@ -493,14 +567,18 @@ FindCandidateLinks <- function(
   }
 
   if (!is.null(min.distance)) {
+    # exclude pairs closer than min.distance, keeping a pair at exactly
+    # min.distance. A range extended by n bp overlaps peaks up to n bp away
+    inner.extend <- ceiling(x = min.distance) - 1
     inner.hits <- findOverlaps(
       query = peaks,
       subject = Extend(
         transcript.tss,
-        upstream = min.distance,
-        downstream = min.distance
+        upstream = inner.extend,
+        downstream = inner.extend
       ),
-      type = "any"
+      type = "any",
+      ignore.strand = TRUE
     )
 
     if (length(inner.hits) > 0) {
@@ -701,7 +779,7 @@ FindCandidateLinks <- function(
 #' * `pvalue`: p-value associated with the z-score; `NA` when
 #' `zscore = FALSE`
 #'
-#' @importFrom SeuratObject LayerData Layers as.sparse
+#' @importFrom SeuratObject as.sparse
 #' @importFrom Matrix sparseMatrix rowSums
 #' @importMethodsFrom Matrix t
 #' @importFrom GenomicRanges seqnames
@@ -780,7 +858,9 @@ LinkPeaks <- function(
 
     if (!("count" %in% colnames(x = meta.features))) {
       hvf.info <- FindTopFeatures(
-        object = LayerData(object = object[[peak.assay]], layer = peak.layer),
+        object = GetLayerData(
+          object = object[[peak.assay]], layer = peak.layer
+        ),
         verbose = FALSE
       )
       hvf.info <- hvf.info[
@@ -816,12 +896,6 @@ LinkPeaks <- function(
     as.character(seqnames(candidates$peaks))
   } else {
     NULL
-  }
-
-  if (sum(peak_distance_matrix) == 0) {
-    if (verbose) message("No peaks fall within distance threshold.")
-    Links(object = object[[peak.assay]], key = key) <- make_empty_links()
-    return(object)
   }
 
   if (verbose) {
@@ -939,6 +1013,8 @@ LinkPeaks <- function(
       zscores <- vector(mode = "numeric", length = length(x = peaks.test))
       for (j in seq_along(along.with = peaks.test)) {
         coef.use <- bg.coef[bg.peaks[[j]], , drop = FALSE]
+        # zero-variance background peaks give non-finite correlations
+        coef.use <- coef.use[is.finite(x = coef.use)]
         bg.sd <- sd(x = coef.use)
         if (bg.sd == 0 || !is.finite(x = bg.sd)) {
           zscores[[j]] <- 0
@@ -999,52 +1075,24 @@ LinkPeaks <- function(
   sig.key <- paste(sig.df$peak, sig.df$gene, sep = "\r")
   link.idx <- match(sig.key, candidate.key)
 
-  if (anyNA(link.idx)) {
-    missing <- unique(sig.key[is.na(link.idx)])
-    stop(
-      "Internal error: significant links could not be matched back to candidate links. ",
-      "First missing key: ", missing[[1]]
-    )
-  }
-
   links <- candidate.links[link.idx]
   links$peak <- sig.df$peak
   links$gene <- sig.df$gene
-
-  if (!("frac_peak_in_gene" %in% colnames(mcols(links)))) {
-    links$frac_peak_in_gene <- rep(NA_real_, length(links))
-  }
-  if (!("closest_gene" %in% colnames(mcols(links)))) {
-    links$closest_gene <- rep(NA, length(links))
-  }
 
   links$score <- sig.df$score
   links$zscore <- sig.df$zscore
   links$pvalue <- sig.df$pvalue
 
-  .link_mcol <- function(x, col) {
-    value <- mcols(x)[[col]]
-
-    if (length(value) != length(x)) {
-      stop(
-        "Internal error: links$", col, " has length ", length(value),
-        " but length(links) is ", length(x), "."
-      )
-    }
-
-    value
-  }
-
   # Keep only fields required downstream for export and saved link objects.
   mcols(links) <- DataFrame(
-    peak = as.character(.link_mcol(links, "peak")),
-    gene = as.character(.link_mcol(links, "gene")),
-    tss_distance = as.numeric(.link_mcol(links, "tss_distance")),
-    frac_peak_in_gene = as.numeric(.link_mcol(links, "frac_peak_in_gene")),
-    closest_gene = as.logical(.link_mcol(links, "closest_gene")),
-    score = as.numeric(.link_mcol(links, "score")),
-    zscore = as.numeric(.link_mcol(links, "zscore")),
-    pvalue = as.numeric(.link_mcol(links, "pvalue"))
+    peak = as.character(links$peak),
+    gene = as.character(links$gene),
+    tss_distance = as.numeric(links$tss_distance),
+    frac_peak_in_gene = as.numeric(links$frac_peak_in_gene),
+    closest_gene = as.logical(links$closest_gene),
+    score = as.numeric(links$score),
+    zscore = as.numeric(links$zscore),
+    pvalue = as.numeric(links$pvalue)
   )
 
   Links(object = object[[peak.assay]], key = key) <- links
@@ -1056,7 +1104,7 @@ LinkPeaks <- function(
 # Get the linked gene name for each link
 #
 # LinkPeaks() stores the linked gene in a `gene` metadata column, whereas links
-# created from a set of gene ranges (for example by LinksToGInteractions())
+# created from a set of gene ranges
 # carry the gene name through on the second anchor. Look for both so that the
 # link accessors work regardless of how the links were created.
 #
@@ -1072,6 +1120,22 @@ LinkGeneNames <- function(links) {
     return(as.character(x = links$anchor2.gene_name))
   }
   stop("Links do not contain gene information")
+}
+
+# Get the peak name for each link
+#
+# Uses the `peak` metadata column if present (as set by LinkPeaks()),
+# otherwise the coordinates of the first anchor.
+#
+# @param links A GInteractions object
+# @return Returns a character vector with one element per link
+#' @importFrom S4Vectors mcols
+#' @importFrom InteractionSet anchors
+LinkPeakNames <- function(links) {
+  if ("peak" %in% colnames(x = mcols(x = links))) {
+    return(as.character(x = links$peak))
+  }
+  return(as.character(x = anchors(x = links)$first))
 }
 
 # Create an empty set of links
@@ -1097,18 +1161,6 @@ make_empty_links <- function() {
     zscore = numeric(),
     pvalue = numeric()
   )
-  return(gi)
-}
-
-#' @importFrom GenomicRanges GRanges
-#' @importFrom InteractionSet GInteractions
-LinksToGInteractions <- function(linkmat, gene.coords) {
-  x <- as(object = linkmat, Class = "TsparseMatrix")
-  peak.coords <- GRanges(colnames(x = linkmat))
-  region1 <- peak.coords[x@j + 1]
-  region2 <- gene.coords[x@i + 1]
-  gi <- GInteractions(region1, region2)
-  gi$score <- x@x
   return(gi)
 }
 

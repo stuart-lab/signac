@@ -14,8 +14,10 @@ LookupGeneCoords(object, gene, assay = NULL)
 \item{assay}{Name of assay to use}
 }
 \description{
-Extract the coordinates of the longest transcript for a gene stored in the
-annotations within an object.
+Extract the genomic range spanned by all annotated features (for example,
+transcripts and exons) of a gene stored in the annotations within an object.
+If the gene name is annotated on more than one chromosome, only the first
+chromosome is used, with a warning.
 }
 \examples{
 LookupGeneCoords(atac_small, gene = "MIR1302-10")

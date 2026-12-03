@@ -14,6 +14,9 @@ ValidateHash(object, verbose = TRUE, ...)
 \item{...}{Arguments passed to other methods. Ignored.}
 }
 \description{
-Validate hashes for Fragment object
+Returns \code{TRUE} if the MD5 hashes of the fragment file and index match
+those stored in the object, or if the fragment file is remote. Returns
+\code{FALSE} if the files are missing, the hashes differ, or the object stores
+no hash.
 }
 \concept{fragments}

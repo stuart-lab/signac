@@ -27,7 +27,8 @@ be converted to \code{GRanges} like "chr10:112900000-113100000")}
 
 \item{ld.file}{Path to LD file. Optional.}
 
-\item{ld.lead.snp}{Lead SNP for LD (required if ld.file provided)}
+\item{ld.lead.snp}{Lead variant to highlight as a purple diamond, given as a
+\code{variant_id} or base-pair position. Optional.}
 
 \item{credset.file}{Path to credible set file. Optional.}
 

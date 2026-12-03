@@ -5,9 +5,8 @@
 #' If running on a Seurat object, `AddMotifs` will also run
 #' [RegionStats()] to compute the GC content of each peak and store
 #' the results in the feature metadata. PFMs or PWMs are matched to the genome
-#' sequence using the [motifmatchr::matchMotifs()] function with
-#' default parameters to construct a matrix of motif positions in genomic
-#' regions.
+#' sequence using the [motifmatchr::matchMotifs()] function to construct a
+#' matrix of motif positions in genomic regions.
 #'
 #' @param object A Seurat object or ChromatinAssay object
 #' @param ... Additional arguments passed to other methods
@@ -16,7 +15,7 @@
 #' @return When running on a `ChromatinAssay` or `Seurat` object,
 #' returns a modified version of the input object. When running on a matrix,
 #' returns a `Motif` object.
-#' @seealso \pkg{motifmatchr}
+#' @seealso The **motifmatchr** package
 AddMotifs <- function(object, ...) {
   UseMethod(generic = "AddMotifs", object = object)
 }
@@ -44,6 +43,10 @@ AggregateTiles <- function(object, ...) {
 #' , or path to a fragment file.
 #' @param fragtk.path Path to `fragtk` executable. If NULL, try to find `fragtk`
 #' automatically.
+#' @param cells Cell barcodes, as they appear in the fragment file, to compute
+#' QC metrics for. If NULL, use every barcode in the file. Only used when
+#' `object` is a path to a fragment file; otherwise the cells stored in the
+#' fragment object are used.
 #' @param annotations [GenomicRanges::GRanges()] object containing
 #' gene annotations. If `NULL`, attempt to extract this from the
 #' [ChromatinAssay5-class] object if provided.
@@ -397,7 +400,7 @@ InsertionBias <- function(object, ...) {
 #'
 #' @param object A [SeuratObject::Seurat] object
 #' @param ... Arguments passed to other methods
-#' @return Returns a character vector of peaks
+#' @return Returns a character vector of genes
 #'
 #' @export GetLinkedGenes
 #' @rdname GetLinkedGenes
@@ -412,7 +415,8 @@ GetLinkedGenes <- function(object, ...) {
 #'
 #' @param object A [SeuratObject::Seurat] object
 #' @param ... Arguments passed to other methods
-#' @return Returns a character vector of genes
+#' @return Returns a character vector of peaks (the `peak` link column if
+#' present, otherwise the first anchor as chr:start-end)
 #'
 #' @export GetLinkedPeaks
 #' @rdname GetLinkedPeaks
@@ -489,6 +493,12 @@ IdentifyVariants <- function(object, ...) {
 #' variance. This function computes the Pearson residual variance for each
 #' feature without constructing the entire dense matrix of Pearson residuals to
 #' reduce the memory required.
+#'
+#' As in Lause et al. (2021), the expected count for a feature in a cell is
+#' the feature total multiplied by the cell total, divided by the overall
+#' total, so that sequencing depth does not appear as feature variability.
+#' Residuals are clipped at the square root of the number of cells. Cells with
+#' zero total counts are excluded.
 #'
 #' @param object A Seurat object
 #' @param ... Arguments passed to other methods

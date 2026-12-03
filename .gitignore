@@ -30,3 +30,5 @@ build.sh
 .positai
 __pycache__/
 *.py[cod]
+tests/testthat/_problems/
+*.bi

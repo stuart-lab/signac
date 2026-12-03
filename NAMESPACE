@@ -53,12 +53,11 @@ S3method(FeatureMatrix,ChromatinAssay5)
 S3method(FeatureMatrix,Fragment2)
 S3method(FeatureMatrix,Seurat)
 S3method(FeatureMatrix,default)
-S3method(FindTopFeatures,Assay5)
 S3method(FindTopFeatures,Seurat)
 S3method(FindTopFeatures,StdAssay)
 S3method(FindTopFeatures,default)
-S3method(FitMeanVar,Assay5)
 S3method(FitMeanVar,Seurat)
+S3method(FitMeanVar,StdAssay)
 S3method(FitMeanVar,data.frame)
 S3method(FitMeanVar,default)
 S3method(Footprint,ChromatinAssay5)
@@ -66,12 +65,12 @@ S3method(Footprint,Seurat)
 S3method(Fragments,ChromatinAssay5)
 S3method(Fragments,Seurat)
 S3method(GetAssayData,ChromatinAssay5)
-S3method(GetLinkedGenes,Assay5)
 S3method(GetLinkedGenes,ChromatinAssay5)
 S3method(GetLinkedGenes,Seurat)
-S3method(GetLinkedPeaks,Assay5)
+S3method(GetLinkedGenes,StdAssay)
 S3method(GetLinkedPeaks,ChromatinAssay5)
 S3method(GetLinkedPeaks,Seurat)
+S3method(GetLinkedPeaks,StdAssay)
 S3method(GetMotifData,ChromatinAssay5)
 S3method(GetMotifData,Motif)
 S3method(GetMotifData,Seurat)
@@ -85,7 +84,6 @@ S3method(Links,ChromatinAssay5)
 S3method(Links,Seurat)
 S3method(Motifs,ChromatinAssay5)
 S3method(Motifs,Seurat)
-S3method(PearsonResidualVar,Assay5)
 S3method(PearsonResidualVar,Seurat)
 S3method(PearsonResidualVar,StdAssay)
 S3method(PearsonResidualVar,default)
@@ -105,11 +103,9 @@ S3method(RenameCells,RegionAggregation)
 S3method(RunChromVAR,GRangesAssay)
 S3method(RunChromVAR,Seurat)
 S3method(RunSVD,Assay)
-S3method(RunSVD,Assay5)
 S3method(RunSVD,Seurat)
 S3method(RunSVD,StdAssay)
 S3method(RunSVD,default)
-S3method(RunTFIDF,Assay5)
 S3method(RunTFIDF,Seurat)
 S3method(RunTFIDF,StdAssay)
 S3method(RunTFIDF,default)
@@ -245,7 +241,10 @@ export(as.ChromatinAssay5)
 export(as.Fragment2)
 export(as.GRangesAssay)
 export(corSparse)
+export(genome)
 export(header)
+export(isCircular)
+export(seqlengths)
 export(theme_browser)
 exportClasses(ChromatinAssay)
 exportClasses(ChromatinAssay5)
@@ -253,6 +252,9 @@ exportClasses(Fragment2)
 exportClasses(GRangesAssay)
 exportClasses(Motif)
 exportClasses(RegionAggregation)
+exportMethods("seqlevels<-")
+exportMethods("seqlevelsStyle<-")
+exportMethods(countOverlaps)
 exportMethods(coverage)
 exportMethods(disjoin)
 exportMethods(disjointBins)
@@ -261,9 +263,7 @@ exportMethods(distanceToNearest)
 exportMethods(findOverlaps)
 exportMethods(follow)
 exportMethods(gaps)
-exportMethods(genome)
 exportMethods(granges)
-exportMethods(isCircular)
 exportMethods(isDisjoint)
 exportMethods(nearest)
 exportMethods(precede)
@@ -271,13 +271,11 @@ exportMethods(range)
 exportMethods(reduce)
 exportMethods(renameSeqlevels)
 exportMethods(seqinfo)
-exportMethods(seqlengths)
 exportMethods(seqlevels)
 exportMethods(seqlevelsStyle)
 exportMethods(seqnames)
 import(GenomicRanges)
 import(patchwork)
-importClassesFrom(InteractionSet,GInteractions)
 importClassesFrom(Matrix,CsparseMatrix)
 importClassesFrom(Matrix,dgCMatrix)
 importClassesFrom(SeuratObject,Assay)
@@ -301,7 +299,6 @@ importFrom(GenomicRanges,
   end,
   findOverlaps,
   granges,
-  isDisjoint,
   makeGRangesFromDataFrame,
   reduce,
   resize,
@@ -312,7 +309,6 @@ importFrom(GenomicRanges,
   strand,
   tileGenome,
   trim,
-  union,
   width
 )
 importFrom(IRanges,
@@ -332,6 +328,7 @@ importFrom(IRanges,
   isDisjoint,
   narrow,
   nearest,
+  overlapsAny,
   precede,
   ranges,
   reduce,
@@ -372,6 +369,7 @@ importFrom(S4Vectors,
   "mcols<-",
   DataFrame,
   elementNROWS,
+  isTRUEorFALSE,
   mcols,
   queryHits,
   split,
@@ -382,7 +380,6 @@ importFrom(Seqinfo,
   "seqinfo<-",
   "seqlengths<-",
   "seqlevels<-",
-  Seqinfo,
   genome,
   isCircular,
   seqinfo,
@@ -392,7 +389,6 @@ importFrom(Seqinfo,
 )
 importFrom(SeuratObject,
   "Idents<-",
-  "Key<-",
   "LayerData<-",
   "VariableFeatures<-",
   AddMetaData,
@@ -408,25 +404,26 @@ importFrom(SeuratObject,
   Features,
   GetAssayData,
   Idents,
-  Key,
   LayerData,
   Layers,
   Project,
   RenameCells,
   SetAssayData,
+  StitchMatrix,
   VariableFeatures,
   WhichCells,
   as.sparse
 )
 importFrom(data.table,
   as.data.table,
-  data.table,
   fread,
   rbindlist
 )
 importFrom(dplyr,
   group_by,
   mutate,
+  slice_max,
+  slice_min,
   slice_sample,
   summarize,
   top_n,
@@ -478,7 +475,6 @@ importFrom(ggplot2,
   scale_x_continuous,
   scale_x_log10,
   scale_y_continuous,
-  scale_y_discrete,
   scale_y_log10,
   scale_y_reverse,
   theme,
@@ -510,10 +506,12 @@ importFrom(methods,
   setClassUnion,
   setMethod,
   slot,
-  slotNames
+  slotNames,
+  validObject
 )
 importFrom(patchwork,
   guide_area,
+  plot_annotation,
   plot_layout,
   wrap_plots
 )
@@ -526,7 +524,11 @@ importFrom(scales,
   comma,
   hue_pal
 )
-importFrom(sparseMatrixStats,rowVars)
+importFrom(sparseMatrixStats,
+  colMaxs,
+  rowMaxs,
+  rowVars
+)
 importFrom(stats,
   ave,
   cor,
@@ -542,6 +544,7 @@ importFrom(stats,
   pnorm,
   predict,
   quantile,
+  runif,
   sd,
   setNames,
   var
@@ -553,7 +556,6 @@ importFrom(tools,md5sum)
 importFrom(utils,
   globalVariables,
   head,
-  packageVersion,
   read.delim,
   read.table,
   setTxtProgressBar,

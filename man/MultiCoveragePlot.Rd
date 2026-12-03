@@ -11,7 +11,7 @@ MultiCoveragePlot(
   extend.upstream = NULL,
   extend.downstream = NULL,
   region.highlight = NULL,
-  assay = "peaks",
+  assay = NULL,
   assay.scale = "common",
   split.assays = FALSE,
   annotation = TRUE,
@@ -69,7 +69,8 @@ region.}
 \item{assay}{Name of the assay to plot. If a list of assays is provided,
 data from each assay will be shown overlaid on each track. The first assay in
 the list will define the assay used for gene annotations, links, and peaks
-(if shown). The order of assays given defines the plotting order.}
+(if shown). The order of assays given defines the plotting order. If NULL,
+use the default assay.}
 
 \item{assay.scale}{Scaling to apply to data from different
 assays. Can be:
@@ -135,8 +136,9 @@ and a longer period of time needed to draw the plot.}
 
 \item{scale.factor}{Scaling factor for track height. If
 NULL (default), use the median group scaling factor
-determined by total number of fragments sequences in each
-group.}
+determined by the total number of counts (\code{nCount_}
+metadata column for the assay) in each group, using only
+the cells included in the plot.}
 
 \item{ymax}{Maximum value for Y axis. Can be one of:
 \itemize{
@@ -147,9 +149,13 @@ example, q95 will set the maximum value to 95\% of the
 maximum value in the data). This can help remove the effect
 of extreme values that may otherwise distort the scale.
 \item numeric: manually define a Y-axis limit
-}}
+}
 
-\item{window}{Smoothing window size}
+A \code{qXX} value is also applied to each bigWig track, relative to that
+track's own data. A numeric value applies to the coverage tracks only.}
+
+\item{window}{Smoothing window size. Use \code{NA} or \code{NULL} for no smoothing.
+The window is limited to half the width of the region.}
 
 \item{bigwig}{A named list or named character vector of bigWig file paths to
 plot data from. Files can be remotely hosted. The name of each element
@@ -176,9 +182,10 @@ is 6}
 \item{links}{Character vector containing the keys of link
 information present in the assay to display. Default is
 "linkpeaks" which is the default key for peak-gene links
-stored using the \code{\link[=LinkPeaks]{LinkPeaks()}} function. If \code{NULL}, links
-will not be displayed. Color gradient will take into account
-all links in \code{regions} and a common legend will be shown.}
+stored using the \code{\link[=LinkPeaks]{LinkPeaks()}} function. If \code{NULL} or \code{FALSE}, links
+will not be displayed. \code{TRUE} is the same as "linkpeaks". Color gradient
+will take into account all links in \code{regions} and a common legend will be
+shown.}
 }
 \value{
 Returns a ggplot object

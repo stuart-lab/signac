@@ -33,7 +33,8 @@ TRUE, an additional numeric suffix will be added to each file (eg, .1, .2).}
 
 \item{append}{If splitting multiple fragment files, append cells from the
 same group (eg cluster) to the same file. Note that this can cause the output
-file to be unsorted.}
+file to be unsorted. Existing output files are always overwritten, not
+appended to.}
 
 \item{buffer_length}{Size of buffer to be read from the fragment file. This
 must be longer than the longest line in the file.}
@@ -45,5 +46,10 @@ Splits a fragment file into separate files for each group of cells. If
 splitting multiple fragment files containing common cell types, fragments
 originating from different files will be appended to the same file for one
 group of cell identities.
+}
+\details{
+Output files are named after the groups, with spaces and path separators
+replaced by underscores. Cells with a missing (\code{NA}) group are not
+written to any file.
 }
 \concept{fragments}

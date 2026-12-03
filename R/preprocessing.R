@@ -6,10 +6,12 @@ NULL
 #' @export
 #' @concept qc
 #' @rdname ATACqc
+#' @importFrom utils read.table tail write.table
 ATACqc.default <- function(
   object,
   annotations,
   fragtk.path = NULL,
+  cells = NULL,
   outdir = tempdir(),
   cleanup = TRUE,
   verbose = TRUE,
@@ -29,6 +31,12 @@ ATACqc.default <- function(
   # temp files
   tss.path <- tempfile(pattern = "signac_fragtk_tss", tmpdir = outdir)
   out.path <- tempfile(pattern = "signac_fragtk_qc", tmpdir = outdir)
+  err.path <- tempfile(pattern = "signac_fragtk_stderr")
+  cells.path <- NULL
+  on.exit(expr = unlink(x = err.path), add = TRUE)
+  if (cleanup) {
+    on.exit(expr = unlink(x = c(tss.path, out.path, cells.path)), add = TRUE)
+  }
 
   # write tss as 0-based half-open BED
   tss.df <- as.data.frame(x = tss)
@@ -43,39 +51,58 @@ ATACqc.default <- function(
   )
 
   # call fragtk qc
-  cmd <- paste0(
-    shQuote(fragtk.path),
-    " qc --fragments ",
-    shQuote(object),
-    " --bed ",
-    shQuote(tss.path),
-    " --outfile ",
-    shQuote(out.path)
+  args <- c(
+    "qc",
+    "--fragments", shQuote(string = object),
+    "--bed", shQuote(string = tss.path),
+    "--outfile", shQuote(string = out.path)
   )
+  if (!is.null(x = cells)) {
+    cells.path <- tempfile(pattern = "signac_fragtk_cells", tmpdir = outdir)
+    writeLines(text = unique(x = as.character(x = cells)), con = cells.path)
+    args <- c(args, "--cells", shQuote(string = cells.path))
+  }
 
-  exit_code <- system(
-    command = cmd,
-    wait = TRUE,
-    ignore.stderr = !verbose,
-    ignore.stdout = !verbose
+  # always capture stderr so that a logged error can be detected, and replay
+  # it when verbose
+  exit_code <- system2(
+    command = fragtk.path,
+    args = args,
+    stdout = if (verbose) "" else FALSE,
+    stderr = err.path,
+    wait = TRUE
   )
-  if (exit_code != 0) {
-    stop("fragtk returned a non-zero exit code (", exit_code, ")")
+  fragtk.stderr <- if (file.exists(err.path)) {
+    readLines(con = err.path, warn = FALSE)
+  } else {
+    character()
+  }
+  if (verbose && length(x = fragtk.stderr) > 0) {
+    message(paste(fragtk.stderr, collapse = "\n"))
+  }
+  # fragtk can log an error and still exit with status 0, sometimes after
+  # writing an output file with only a header
+  fragtk.error <- any(grepl(pattern = "(^|\\s)ERROR\\s", x = fragtk.stderr))
+  if (exit_code != 0 || !file.exists(out.path) || fragtk.error) {
+    stop(
+      if (exit_code != 0) {
+        paste0("fragtk returned a non-zero exit code (", exit_code, ")")
+      } else if (fragtk.error) {
+        "fragtk reported an error"
+      } else {
+        "fragtk did not write an output file"
+      },
+      if (length(x = fragtk.stderr) > 0) {
+        paste0(":\n", paste(tail(x = fragtk.stderr, n = 20), collapse = "\n"))
+      }
+    )
   }
 
   # load results
   md <- read.table(file = out.path, header = TRUE, row.names = 1, sep = "\t")
-
-  # remove temp files
-  if (cleanup) {
-    files.to.remove <- c(tss.path, out.path)
-    for (i in files.to.remove) {
-      if (file.exists(i)) {
-        file.remove(i)
-      }
-    }
+  if (nrow(x = md) == 0) {
+    warning("fragtk returned no cells", call. = FALSE, immediate. = TRUE)
   }
-
   return(md)
 }
 
@@ -106,10 +133,13 @@ ATACqc.Fragment2 <- function(
     )
   }
 
+  # only compute QC for the cells in the fragment object
+  cellconvert <- GetFragmentData(object = object, slot = "cells")
   md <- ATACqc(
     object = fpath,
     fragtk.path = fragtk.path,
     annotations = annotations,
+    cells = unname(obj = cellconvert),
     outdir = outdir,
     cleanup = cleanup,
     verbose = verbose,
@@ -117,7 +147,6 @@ ATACqc.Fragment2 <- function(
   )
 
   # convert cell names
-  cellconvert <- GetFragmentData(object = object, slot = "cells")
   if (!is.null(x = cellconvert)) {
     cc <- names(x = cellconvert)
     names(x = cc) <- cellconvert
@@ -299,10 +328,15 @@ BinarizeCounts.StdAssay <- function(
   verbose = TRUE,
   ...
 ) {
-  data.matrix <- LayerData(object = object, layer = "counts")
-  LayerData(object, layer = "counts") <- BinarizeCounts(
-    object = data.matrix, assay = assay, verbose = verbose
-  )
+  # include split layers (counts.1, counts.2, ...)
+  layers <- MatchLayers(object = object, layer = "counts")
+  for (l in layers) {
+    LayerData(object = object, layer = l) <- BinarizeCounts(
+      object = LayerData(object = object, layer = l),
+      assay = assay,
+      verbose = verbose
+    )
+  }
   return(object)
 }
 
@@ -363,7 +397,7 @@ DownsampleFeatures <- function(
   if (verbose) {
     message("Randomly downsampling features")
   }
-  VariableFeatures(object = object) <- sample(
+  VariableFeatures(object = object, assay = assay) <- sample(
     x = rownames(x = object[[assay]]), size = n, replace = FALSE
   )
   return(object)
@@ -450,13 +484,12 @@ HVFInfoFromCounts <- function(counts, min.cutoff = "q5") {
 #' @param layer Name of layer to use
 #' @rdname FindTopFeatures
 #' @importFrom SeuratObject LayerData VariableFeatures
-#' @importFrom utils packageVersion
 #' @export
-#' @method FindTopFeatures Assay5
+#' @method FindTopFeatures StdAssay
 #' @concept preprocessing
 #' @examples
 #' FindTopFeatures(object = atac_small[["peaks"]])
-FindTopFeatures.Assay5 <- function(
+FindTopFeatures.StdAssay <- function(
   object,
   assay = NULL,
   layer = "counts",
@@ -465,7 +498,7 @@ FindTopFeatures.Assay5 <- function(
   verbose = TRUE,
   ...
 ) {
-  layer <- Layers(object = object, search = layer)
+  layer <- MatchLayers(object = object, layer = layer)
   total.counts <- NULL
   for (i in seq_along(along.with = layer)) {
     if (isTRUE(x = verbose)) {
@@ -518,6 +551,12 @@ FindTopFeatures.Assay5 <- function(
       colnames(x = hvf.use),
       sep = "_"
     )
+    object <- RemoveVFColumns(
+      object = object,
+      key = key,
+      layer = layer[i],
+      columns = names(x = hvf.layer)
+    )
     object[[names(x = hvf.layer)]] <- hvf.layer
   }
   if (keep.vf && !has.vf.cols && length(x = old.vf) > 0) {
@@ -528,39 +567,39 @@ FindTopFeatures.Assay5 <- function(
   return(object)
 }
 
+# Remove the variable feature columns stored by a method for a layer
+#
+# SeuratObject uses the variable features of the method whose columns appear
+# last, so removing existing columns before adding new ones makes a re-run
+# method the current selection.
+#
+# @param object A StdAssay object
+# @param key The method key used in the column names
+# @param layer The layer name used in the column names
+# @param columns Names of the columns about to be added; always removed
+# @return The object with columns vf_<key>_<layer>_<stat> removed. <stat> must
+# contain no underscore, so columns of a layer whose name extends this one are
+# kept
+RemoveVFColumns <- function(object, key, layer, columns = NULL) {
+  prefix <- paste("vf", key, layer, "", sep = "_")
+  cols <- colnames(x = object[[]])
+  stats <- substring(text = cols, first = nchar(x = prefix) + 1)
+  remove <- startsWith(x = cols, prefix = prefix) &
+    nchar(x = stats) > 0 &
+    !grepl(pattern = "_", x = stats, fixed = TRUE)
+  remove <- remove | cols %in% columns
+  if (any(remove)) {
+    object[[cols[remove]]] <- NULL
+  }
+  return(object)
+}
+
 # Check whether a min.cutoff value is a single NA
 #
 # @param x A min.cutoff value
 # @return TRUE if x is a length-one NA value
 IsNACutoff <- function(x) {
   return(length(x = x) == 1 && is.na(x = x))
-}
-
-#' @rdname FindTopFeatures
-#' @importFrom utils packageVersion
-#' @export
-#' @method FindTopFeatures StdAssay
-#' @concept preprocessing
-#' @examples
-#' FindTopFeatures(object = atac_small[["peaks"]])
-FindTopFeatures.StdAssay <- function(
-  object,
-  assay = NULL,
-  layer = "counts",
-  min.cutoff = "q5",
-  key = "topfeatures",
-  verbose = TRUE,
-  ...
-) {
-  FindTopFeatures.Assay5(
-    object = object,
-    assay = assay,
-    layer = layer,
-    min.cutoff = min.cutoff,
-    key = key,
-    verbose = verbose,
-    ...
-  )
 }
 
 #' @param key Key to use when storing the highly variable feature information in
@@ -600,6 +639,9 @@ FindTopFeatures.Seurat <- function(
 #' @param assay Name of assay to use. If NULL, use the default assay.
 #' @param layer Name of layer to use. If NULL, use the default layer(s).
 #' @param nfeatures Number of features to selected as top variable features.
+#' If `NA`, the feature statistics are stored but the variable features are not
+#' changed. For split layers (for example after `merge()`), features passing
+#' `min.cutoff` in every layer are selected first, by their summed rank.
 #' @param loess.span `span` parameter passed to the [stats::loess()] function.
 #' If the span is too small for every local fit to contain enough features with
 #' distinct mean values (for example in small datasets where many features share
@@ -659,11 +701,11 @@ FitMeanVar.Seurat <- function(
 }
 
 #' @rdname FitMeanVar
-#' @importFrom SeuratObject Layers LayerData Features VariableFeatures VariableFeatures<-
+#' @importFrom SeuratObject LayerData Features VariableFeatures VariableFeatures<-
 #' @export
 #' @concept preprocessing
-#' @method FitMeanVar Assay5
-FitMeanVar.Assay5 <- function(
+#' @method FitMeanVar StdAssay
+FitMeanVar.StdAssay <- function(
   object,
   layer = NULL,
   loess.span = 0.1,
@@ -676,8 +718,8 @@ FitMeanVar.Assay5 <- function(
   verbose = TRUE,
   ...
 ) {
-  layer <- Layers(object = object, search = layer)
-  feature.ranks <- list()
+  layer <- MatchLayers(object = object, layer = layer)
+  hvf.list <- list()
   for (i in seq_along(along.with = layer)) {
     if (isTRUE(x = verbose)) {
       message("Finding variable features for layer ", layer[i])
@@ -694,32 +736,91 @@ FitMeanVar.Assay5 <- function(
       verbose = verbose,
       ...
     )
-    colnames(x = hvf) <- paste(
-      "vf",
-      key,
-      layer[i],
-      colnames(x = hvf),
-      sep = "_"
-    )
     rownames(x = hvf) <- Features(x = object, layer = layer[i])
+    hvf.list[[layer[i]]] <- hvf
+  }
+  object <- AddLayerVariableFeatures(
+    object = object,
+    hvf.list = hvf.list,
+    key = key,
+    nfeatures = nfeatures
+  )
+  return(object)
+}
+
+# Store per-layer variable feature statistics and set the variable features
+#
+# Shared by the FitMeanVar and PearsonResidualVar StdAssay methods. Statistics
+# are stored as vf_<key>_<layer>_<stat>, and features are selected by their
+# rank summed over layers.
+#
+# @param object A StdAssay object
+# @param hvf.list A list of data.frames named by layer, with features as
+# rownames and a rank column
+# @param key Method key used in the column names
+# @param nfeatures Number of variable features to set. If NA, only the
+# statistics are stored; the rank and variable columns are dropped because
+# SeuratObject treats them as a variable feature selection.
+#
+# @return The object with the feature metadata and variable features updated
+#' @importFrom SeuratObject VariableFeatures VariableFeatures<-
+#' @importFrom utils head
+AddLayerVariableFeatures <- function(object, hvf.list, key, nfeatures) {
+  keep.vf <- IsNACutoff(x = nfeatures)
+  if (keep.vf) {
+    has.vf.cols <- any(
+      c("var.features", "var.features.rank") %in% colnames(x = object[[]])
+    )
+    old.vf <- tryCatch(
+      expr = VariableFeatures(object = object),
+      error = function(e) NULL
+    )
+  } else {
     object[["var.features"]] <- NULL
     object[["var.features.rank"]] <- NULL
-    object[[names(x = hvf)]] <- hvf
-    feature.ranks[[i]] <- setNames(
-      object = hvf[[paste("vf", key, layer[i], "rank", sep = "_")]],
-      nm = rownames(x = hvf)
+  }
+  feature.ranks <- list()
+  for (l in names(x = hvf.list)) {
+    hvf <- hvf.list[[l]]
+    feature.ranks[[l]] <- setNames(object = hvf$rank, nm = rownames(x = hvf))
+    if (keep.vf) {
+      hvf <- hvf[, !colnames(x = hvf) %in% c("rank", "variable"), drop = FALSE]
+    }
+    colnames(x = hvf) <- paste("vf", key, l, colnames(x = hvf), sep = "_")
+    object <- RemoveVFColumns(
+      object = object,
+      key = key,
+      layer = l,
+      columns = names(x = hvf)
     )
+    object[[names(x = hvf)]] <- hvf
   }
-  # sum ranks
-  feature.ranks <- unlist(x = feature.ranks)
-  feature.ranks <- tapply(
-    X = feature.ranks, INDEX = names(x = feature.ranks), FUN = sum
+  if (keep.vf) {
+    if (!has.vf.cols && length(x = old.vf) > 0) {
+      # variable features were derived from another method's feature
+      # metadata; pin them so that the new columns do not change the selection
+      VariableFeatures(object = object) <- old.vf
+    }
+    return(object)
+  }
+  # order by the number of layers in which a feature is eligible (non-NA rank)
+  # before the summed rank, so that features absent from some layers are not
+  # favoured for having fewer ranks summed
+  feature.ranks <- unlist(x = unname(obj = feature.ranks))
+  feature.ranks <- feature.ranks[!is.na(x = feature.ranks)]
+  n.eligible <- tapply(
+    X = feature.ranks,
+    INDEX = names(x = feature.ranks),
+    FUN = length
   )
-  feature.ranks <- sort(x = feature.ranks, decreasing = FALSE)
-  if (!is.na(x = nfeatures)) {
-    top_features <- head(x = names(x = feature.ranks), n = nfeatures)
-    VariableFeatures(object = object) <- top_features
-  }
+  rank.sum <- tapply(
+    X = feature.ranks,
+    INDEX = names(x = feature.ranks),
+    FUN = sum
+  )
+  feature.order <- order(-n.eligible, rank.sum)
+  top_features <- head(x = names(x = rank.sum)[feature.order], n = nfeatures)
+  VariableFeatures(object = object) <- top_features
   return(object)
 }
 
@@ -783,6 +884,9 @@ FitMeanVar.default <- function(
   )
 
   df$rank[df$total.counts < count.thresh] <- NA
+  if (IsNACutoff(x = nfeatures)) {
+    return(df)
+  }
   # order() sorts NA last rather than dropping it, so features below the count
   # threshold would be selected once nfeatures exceeds the number of eligible
   # features. Restrict the ranking to the eligible features.
@@ -827,19 +931,29 @@ FitMeanVar.data.frame <- function(
     vec = breaks,
     rightmost.closed = TRUE
   )
-  sampled_df <- with_seed(seed = random.seed, code = do.call(
-    what = rbind,
-    args = lapply(X = split(object, object$bin), FUN = function(subset) {
-      if (nrow(subset) > sample_per_bin) {
-        subset <- subset[sample(
-          x = nrow(x = subset),
+  sampled_idx <- with_seed(seed = random.seed, code = unlist(x = lapply(
+    X = split(x = seq_len(length.out = nrow(x = object)), f = object$bin),
+    FUN = function(idx) {
+      if (length(x = idx) > sample_per_bin) {
+        idx <- idx[sample(
+          x = length(x = idx),
           size = sample_per_bin,
           replace = FALSE
-        ), ]
+        )]
       }
-      return(subset)
-    })
-  ))
+      return(idx)
+    }
+  ), use.names = FALSE))
+  # loess does not extrapolate, so always include the features with the lowest
+  # and highest mean
+  sampled.range <- range(object$log_mean[sampled_idx], na.rm = TRUE)
+  if (min(object$log_mean, na.rm = TRUE) < sampled.range[1]) {
+    sampled_idx <- c(sampled_idx, which.min(x = object$log_mean))
+  }
+  if (max(object$log_mean, na.rm = TRUE) > sampled.range[2]) {
+    sampled_idx <- c(sampled_idx, which.max(x = object$log_mean))
+  }
+  sampled_df <- object[sampled_idx, , drop = FALSE]
   loess.span <- CheckLoessSpan(
     x = sampled_df$log_mean,
     span = loess.span,
@@ -925,7 +1039,10 @@ CheckLoessSpan <- function(x, span, min.points = 10, verbose = TRUE) {
 #' variable features
 #' @param ncell.batch Number of cells to process in each batch. Higher number
 #' increases speed but uses more memory.
-#' @param nfeatures Number of top features to set as the variable features
+#' @param nfeatures Number of top features to set as the variable features.
+#' If `NA`, the feature statistics are stored but the variable features are not
+#' changed. For split layers (for example after `merge()`), features passing
+#' `min.counts` in every layer are selected first, by their summed rank.
 #' @param theta Theta value for analytic Pearson residual calculation
 #' @param verbose Display messages
 #'
@@ -951,11 +1068,9 @@ PearsonResidualVar.default <- function(
   # low-memory implementation that does not construct the entire matrix of
   # cell x feature Pearson residuals
 
-  # (X - μ) / sqrt(μ + μ²/θ)
-  # clip at sqrt(n_cell)
-
-  N <- ncol(x = object)
-  clip_threshold <- sqrt(x = N)
+  # Analytic Pearson residuals (Lause et al. 2021):
+  # (X - μ) / sqrt(μ + μ²/θ), clipped at sqrt(n_cell), with
+  # μ_ij = feature total_i * cell total_j / grand total
 
   feature_means <- rowMeans(x = object)
   nonzero_mean <- feature_means > 0
@@ -969,13 +1084,22 @@ PearsonResidualVar.default <- function(
   }
   rn <- rownames(x = object)
   rcount <- rowSums(x = object)
-  object <- object[nonzero_mean, ]
-  feature_means.nonzero <- feature_means[nonzero_mean]
+  cell_totals <- colSums(x = object)
 
-  denominator <- sqrt(
-    feature_means.nonzero +
-      ((feature_means.nonzero * feature_means.nonzero) / theta)
-  )
+  # residuals are undefined for cells with no counts (μ = 0)
+  cells.use <- which(x = cell_totals > 0)
+  if (verbose && length(x = cells.use) < length(x = cell_totals)) {
+    message(
+      "Excluding ", length(x = cell_totals) - length(x = cells.use),
+      " cells with zero total counts"
+    )
+  }
+  object <- object[nonzero_mean, cells.use, drop = FALSE]
+  cell_totals <- cell_totals[cells.use]
+  feature_fraction <- rcount[nonzero_mean] / sum(cell_totals)
+
+  N <- length(x = cells.use)
+  clip_threshold <- sqrt(x = N)
 
   # iterate over the values for each feature,
   # compute the pearson residual variance
@@ -988,11 +1112,11 @@ PearsonResidualVar.default <- function(
   for (i in seq_len(length.out = nbatch)) {
     cells.interval.start <- 1 + ((i - 1) * ncell.batch)
     cells.interval.end <- min(N, (i * ncell.batch))
+    cells.batch <- cells.interval.start:cells.interval.end
 
-    resid <- as.matrix(
-      x = (object[, cells.interval.start:cells.interval.end] -
-             feature_means.nonzero) / denominator
-    )
+    mu <- outer(X = feature_fraction, Y = cell_totals[cells.batch])
+    resid <- (as.matrix(x = object[, cells.batch, drop = FALSE]) - mu) /
+      sqrt(x = mu + (mu * mu) / theta)
     resid[resid > clip_threshold] <- clip_threshold
     resid[resid < -clip_threshold] <- -clip_threshold
     rs <- rowSums(x = resid)
@@ -1015,7 +1139,7 @@ PearsonResidualVar.default <- function(
 
   # features with fewer than min.counts total counts are not eligible to be
   # selected as variable features. Their statistics are still returned; the
-  # NA rank excludes them from selection in the Assay5 method, which sorts the
+  # NA rank excludes them from selection in the StdAssay method, which sorts the
   # ranks and drops NA
   if (!is.null(x = min.counts)) {
     ineligible <- rcount < min.counts
@@ -1042,14 +1166,13 @@ PearsonResidualVar.default <- function(
 }
 
 #' @rdname PearsonResidualVar
-#' @importFrom SeuratObject VariableFeatures LayerData Layers
-#' @importFrom utils packageVersion
+#' @importFrom SeuratObject VariableFeatures LayerData
 #' @export
-#' @method PearsonResidualVar Assay5
+#' @method PearsonResidualVar StdAssay
 #' @concept preprocessing
 #' @examples
 #' PearsonResidualVar(object = atac_small[["peaks"]])
-PearsonResidualVar.Assay5 <- function(
+PearsonResidualVar.StdAssay <- function(
   object,
   assay = NULL,
   nfeatures = 20000,
@@ -1061,9 +1184,8 @@ PearsonResidualVar.Assay5 <- function(
   verbose = TRUE,
   ...
 ) {
-  layer <- Layers(object = object, search = "counts")
-  feature.ranks <- list()
-
+  layer <- MatchLayers(object = object, layer = "counts")
+  hvf.list <- list()
   for (i in seq_along(along.with = layer)) {
     if (isTRUE(x = verbose)) {
       message("Finding variable features for layer ", layer[i])
@@ -1079,65 +1201,16 @@ PearsonResidualVar.Assay5 <- function(
       verbose = verbose,
       ...
     )
-    colnames(x = hvf) <- paste(
-      "vf",
-      key,
-      layer[i],
-      colnames(x = hvf),
-      sep = "_"
-    )
     rownames(x = hvf) <- Features(x = object, layer = layer[i])
-    object[["var.features"]] <- NULL
-    object[["var.features.rank"]] <- NULL
-    object[[names(x = hvf)]] <- hvf
-    feature.ranks[[i]] <- setNames(
-      object = hvf[[paste("vf", key, layer[i], "rank", sep = "_")]],
-      nm = rownames(x = hvf)
-    )
+    hvf.list[[layer[i]]] <- hvf
   }
-
-  # sum ranks
-  feature.ranks <- unlist(x = feature.ranks)
-  feature.ranks <- tapply(
-    X = feature.ranks, INDEX = names(x = feature.ranks), FUN = sum
-  )
-  feature.ranks <- sort(x = feature.ranks, decreasing = FALSE)
-  if (!is.na(x = nfeatures)) {
-    top_features <- head(x = names(x = feature.ranks), n = nfeatures)
-    VariableFeatures(object = object) <- top_features
-  }
-  return(object)
-}
-
-#' @rdname PearsonResidualVar
-#' @importFrom utils packageVersion
-#' @export
-#' @method PearsonResidualVar StdAssay
-#' @concept preprocessing
-#' @examples
-#' PearsonResidualVar(object = atac_small[["peaks"]])
-PearsonResidualVar.StdAssay <- function(
-  object,
-  assay = NULL,
-  min.counts = 100,
-  weight.mean = 0,
-  theta = 10,
-  ncell.batch = 100,
-  key = "pearson",
-  verbose = TRUE,
-  ...
-) {
-  PearsonResidualVar.Assay5(
+  object <- AddLayerVariableFeatures(
     object = object,
-    assay = assay,
-    min.counts = min.counts,
-    weight.mean = weight.mean,
-    theta = theta,
-    ncell.batch = ncell.batch,
+    hvf.list = hvf.list,
     key = key,
-    verbose = verbose,
-    ...
+    nfeatures = nfeatures
   )
+  return(object)
 }
 
 #' @rdname PearsonResidualVar
@@ -1193,7 +1266,7 @@ PearsonResidualVar.Seurat <- function(
 #' @param verbose Display messages
 #'
 #' @importFrom Matrix colSums
-#' @importFrom SeuratObject LayerData AddMetaData Layers
+#' @importFrom SeuratObject LayerData AddMetaData
 #'
 #' @export
 #' @concept qc
@@ -1228,7 +1301,7 @@ FRiP <- function(
   # sum the in-peak counts over every counts layer, so that assays with split
   # layers (for example after merging or split()) cover all cells
   assay.data <- object[[assay]]
-  count.layers <- Layers(object = assay.data, search = "counts")
+  count.layers <- MatchLayers(object = assay.data, layer = "counts")
   peak.counts <- unlist(x = lapply(
     X = count.layers,
     FUN = function(x) {
@@ -1339,8 +1412,9 @@ RegionStats.GRangesAssay <- function(
   )
   rownames(x = feature.metadata) <- rownames(x = object)
   meta.data <- object[[]]
-  feature.metadata <- feature.metadata[rownames(x = meta.data), ]
-  meta.data <- cbind(meta.data, feature.metadata)
+  feature.metadata <- feature.metadata[rownames(x = meta.data), , drop = FALSE]
+  # overwrite columns from a previous run
+  meta.data[colnames(x = feature.metadata)] <- feature.metadata
   object[[names(x = meta.data)]] <- NULL
   object[[names(x = meta.data)]] <- meta.data
   return(object)
@@ -1380,18 +1454,16 @@ RegionStats.Seurat <- function(
 }
 
 #' @param method Which TF-IDF implementation to use. Choice of:
-#' \itemize{
-#'  \item 1: The TF-IDF implementation used by Stuart & Butler et al. 2019
-#'  (\doi{10.1101/460147}). This computes
-#'  \eqn{\log(TF \times IDF)}.
-#'  \item 2: The TF-IDF implementation used by Cusanovich & Hill
-#'  et al. 2018 (\doi{10.1016/j.cell.2018.06.052}). This
-#'  computes \eqn{TF \times (\log(IDF))}.
-#'  \item 3: The log-TF method used by Andrew Hill.
-#'  This computes \eqn{\log(TF) \times \log(IDF)}.
-#'  \item 4: The 10x Genomics method (no TF normalization). This computes
-#'  \eqn{IDF}.
-#' }
+#' 1. The TF-IDF implementation used by Stuart & Butler et al. 2019
+#'    (\doi{10.1101/460147}). This computes
+#'    \eqn{\log(TF \times IDF)}.
+#' 2. The TF-IDF implementation used by Cusanovich & Hill
+#'    et al. 2018 (\doi{10.1016/j.cell.2018.06.052}). This
+#'    computes \eqn{TF \times (\log(IDF))}.
+#' 3. The log-TF method used by Andrew Hill.
+#'    This computes \eqn{\log(TF) \times \log(IDF)}.
+#' 4. The 10x Genomics method (no TF normalization). This computes
+#'    \eqn{IDF}.
 #' @param scale.factor Which scale factor to use. Default is 10000. The scale
 #' factor is only used by methods 1 and 3 (where a log transformation is
 #' applied); it has no effect for methods 2 and 4.
@@ -1403,7 +1475,9 @@ RegionStats.Seurat <- function(
 #' internally computed one (for example \eqn{\log(1 + IDF)} for methods 2 and
 #' 3), so supplying the IDF computed from the input matrix reproduces the
 #' result obtained with `idf = NULL`. If NULL, compute based on the input data
-#' matrix.
+#' matrix. For split layers (for example after `merge()`), the IDF is computed
+#' across all layers, matching the result after `JoinLayers()`. A supplied IDF
+#' is used for every layer and must match the features of each.
 #' @param verbose Print progress
 #' @rdname RunTFIDF
 #' @importFrom Matrix colSums rowSums Diagonal tcrossprod
@@ -1532,58 +1606,10 @@ LogScaleMatrix <- function(mat, scale.factor) {
 }
 
 #' @rdname RunTFIDF
-#' @method RunTFIDF Assay5
-#' @export
-#' @concept preprocessing
-#' @importFrom SeuratObject LayerData Layers
-#' @examples
-#' RunTFIDF(atac_small[["peaks"]])
-RunTFIDF.Assay5 <- function(
-  object,
-  assay = NULL,
-  method = 1,
-  scale.factor = 1e4,
-  idf = NULL,
-  layer = "counts",
-  save = "data",
-  verbose = TRUE,
-  ...
-) {
-  olayer <- layer <- unique(x = layer)
-  layer <- Layers(object = object, search = layer)
-  if (length(x = save) != length(x = layer)) {
-    save <- make.unique(names = gsub(
-      pattern = olayer,
-      replacement = save,
-      x = layer
-    ))
-  }
-  for (i in seq_along(along.with = layer)) {
-    l <- layer[i]
-    if (verbose) {
-      message("Processing layer: ", l)
-    }
-    LayerData(
-      object = object,
-      layer = save[i],
-      features = Features(x = object, layer = l),
-      cells = Cells(x = object, layer = l)
-    ) <- RunTFIDF(
-      object = LayerData(object = object, layer = l, fast = NA),
-      method = method,
-      scale.factor = scale.factor,
-      idf = idf,
-      verbose = verbose,
-      ...
-    )
-  }
-  return(object)
-}
-
-#' @rdname RunTFIDF
 #' @method RunTFIDF StdAssay
 #' @export
 #' @concept preprocessing
+#' @importFrom SeuratObject LayerData
 #' @examples
 #' RunTFIDF(atac_small[["peaks"]])
 RunTFIDF.StdAssay <- function(
@@ -1597,17 +1623,122 @@ RunTFIDF.StdAssay <- function(
   verbose = TRUE,
   ...
 ) {
-  RunTFIDF.Assay5(
-    object = object,
-    assay = assay,
-    method = method,
-    scale.factor = scale.factor,
-    idf = idf,
-    layer = layer,
-    save = save,
-    verbose = verbose,
-    ...
+  olayer <- layer <- unique(x = layer)
+  layer <- MatchLayers(object = object, layer = layer)
+  save <- SaveLayerNames(layer = layer, pattern = olayer, save = save)
+  overwrite <- save %in% layer & save != layer
+  if (any(overwrite)) {
+    stop(
+      "Saving the results would overwrite input layer(s): ",
+      paste(save[overwrite], collapse = ", ")
+    )
+  }
+  # one IDF across split layers, to match running on the joined layer
+  global.idf <- is.null(x = idf) && length(x = layer) > 1
+  if (global.idf) {
+    if (verbose) {
+      message("Computing IDF across ", length(x = layer), " layers")
+    }
+    idf <- SplitLayerIDF(object = object, layers = layer)
+  }
+  for (i in seq_along(along.with = layer)) {
+    l <- layer[i]
+    if (verbose) {
+      message("Processing layer: ", l)
+    }
+    layer.features <- Features(x = object, layer = l)
+    layer.idf <- idf
+    if (global.idf) {
+      layer.idf <- unname(obj = idf[layer.features])
+      if (all(layer.idf == 0)) {
+        # RunTFIDF rejects an all-zero supplied IDF; the layer's own IDF is
+        # also all zero
+        layer.idf <- NULL
+      }
+    }
+    LayerData(
+      object = object,
+      layer = save[i],
+      features = layer.features,
+      cells = Cells(x = object, layer = l)
+    ) <- RunTFIDF(
+      object = LayerData(object = object, layer = l, fast = NA),
+      method = method,
+      scale.factor = scale.factor,
+      idf = layer.idf,
+      verbose = verbose && !global.idf,
+      ...
+    )
+  }
+  return(object)
+}
+
+# Name the layers that RunTFIDF results are saved in
+#
+# When several layers are processed, appends each input layer's split suffix
+# to `save`, so that counts.1 and counts.2 (requested by pattern "counts" or by
+# name) are saved in data.1 and data.2. A single input layer is saved to `save`
+# as given.
+#
+# @param layer Names of the input layers
+# @param pattern The layer name(s) or search pattern(s) that were requested
+# @param save The output layer name, or one name for each layer
+#
+# @return One output layer name for each input layer
+SaveLayerNames <- function(layer, pattern, save) {
+  if (length(x = save) == length(x = layer)) {
+    return(save)
+  }
+  if (length(x = save) != 1) {
+    stop("save must be a single layer name or one name for each layer")
+  }
+  if (length(x = layer) == 1) {
+    return(save)
+  }
+  suffix <- vapply(
+    X = layer,
+    FUN = function(l) {
+      # requested by a pattern that the layer name extends ("counts")
+      p <- pattern[
+        startsWith(x = l, prefix = pattern) & nchar(x = pattern) < nchar(x = l)
+      ]
+      if (length(x = p) > 0) {
+        return(substring(text = l, first = max(nchar(x = p)) + 1))
+      }
+      # requested by name: use the suffix from the first "."
+      return(sub(pattern = "^[^.]*", replacement = "", x = l))
+    },
+    FUN.VALUE = character(length = 1L),
+    USE.NAMES = FALSE
   )
+  return(make.unique(names = paste0(save, suffix)))
+}
+
+# Raw IDF (number of cells / total counts per feature) over several split
+# layers, as computed on the joined layer. Returns a vector named by feature.
+#' @importFrom Matrix rowSums
+SplitLayerIDF <- function(object, layers) {
+  features <- unique(x = unlist(x = lapply(
+    X = layers,
+    FUN = Features,
+    x = object
+  ), use.names = FALSE))
+  totals <- setNames(
+    object = numeric(length = length(x = features)), nm = features
+  )
+  cells <- character(length = 0L)
+  for (l in layers) {
+    rs <- rowSums(x = LayerData(object = object, layer = l, fast = NA))
+    totals[names(x = rs)] <- totals[names(x = rs)] + rs
+    cells <- union(x = cells, y = Cells(x = object, layer = l))
+  }
+  zero.count <- totals == 0
+  if (any(zero.count)) {
+    warning("Some features contain 0 total counts")
+  }
+  idf <- length(x = cells) / totals
+  idf[zero.count] <- 0
+  return(idf)
 }
 
 #' @param assay Name of assay to use.

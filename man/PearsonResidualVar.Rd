@@ -3,7 +3,6 @@
 \name{PearsonResidualVar}
 \alias{PearsonResidualVar}
 \alias{PearsonResidualVar.default}
-\alias{PearsonResidualVar.Assay5}
 \alias{PearsonResidualVar.StdAssay}
 \alias{PearsonResidualVar.Seurat}
 \title{Compute analytic Pearson residual variance}
@@ -22,25 +21,13 @@ PearsonResidualVar(object, ...)
   ...
 )
 
-\method{PearsonResidualVar}{Assay5}(
+\method{PearsonResidualVar}{StdAssay}(
   object,
   assay = NULL,
   nfeatures = 20000,
   theta = 10,
   min.counts = 100,
   weight.mean = 0,
-  ncell.batch = 100,
-  key = "pearson",
-  verbose = TRUE,
-  ...
-)
-
-\method{PearsonResidualVar}{StdAssay}(
-  object,
-  assay = NULL,
-  min.counts = 100,
-  weight.mean = 0,
-  theta = 10,
   ncell.batch = 100,
   key = "pearson",
   verbose = TRUE,
@@ -66,7 +53,10 @@ PearsonResidualVar(object, ...)
 
 \item{assay}{Name of assay to use}
 
-\item{nfeatures}{Number of top features to set as the variable features}
+\item{nfeatures}{Number of top features to set as the variable features.
+If \code{NA}, the feature statistics are stored but the variable features are not
+changed. For split layers (for example after \code{merge()}), features passing
+\code{min.counts} in every layer are selected first, by their summed rank.}
 
 \item{min.counts}{Minimum number of counts for feature to be eligible for
 variable features}
@@ -94,9 +84,15 @@ variance. This function computes the Pearson residual variance for each
 feature without constructing the entire dense matrix of Pearson residuals to
 reduce the memory required.
 }
+\details{
+As in Lause et al. (2021), the expected count for a feature in a cell is
+the feature total multiplied by the cell total, divided by the overall
+total, so that sequencing depth does not appear as feature variability.
+Residuals are clipped at the square root of the number of cells. Cells with
+zero total counts are excluded.
+}
 \examples{
 PearsonResidualVar(object = atac_small[["peaks"]]["counts"])
-PearsonResidualVar(object = atac_small[["peaks"]])
 PearsonResidualVar(object = atac_small[["peaks"]])
 PearsonResidualVar(atac_small)
 }

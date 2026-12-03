@@ -4,7 +4,7 @@
 \alias{ClusterClonotypes}
 \title{Find relationships between clonotypes}
 \usage{
-ClusterClonotypes(object, assay = NULL, group.by = NULL)
+ClusterClonotypes(object, assay = NULL, group.by = NULL, features = NULL)
 }
 \arguments{
 \item{object}{A Seurat object}
@@ -13,11 +13,15 @@ ClusterClonotypes(object, assay = NULL, group.by = NULL)
 
 \item{group.by}{Grouping variable for cells. If \code{NULL}, use the cell
 identities. Cells with a missing (\code{NA}) group are excluded.}
+
+\item{features}{Features (alleles) to include. If \code{NULL}, use all features
+in the assay.}
 }
 \value{
 Returns a list containing two objects of class
 \code{\link[stats:hclust]{stats::hclust()}}, one for the cell clustering and one for the
-feature (allele) clustering
+feature (allele) clustering. With a single clonotype or feature, the
+\code{hclust} object has no merges and only its \code{labels} and \code{order} are usable.
 }
 \description{
 Perform hierarchical clustering on clonotype data

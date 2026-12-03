@@ -73,21 +73,26 @@ test_that("CallPeaks with default parameters works", {
   output_default_params <- GRanges(
     seqnames = Rle(rep("chr1", 9)),
     ranges = IRanges(
-      start = c(1, 605581, 778386, 811334, 817148,
-                818778, 820528, 821060, 827279),
-      end = c(581234, 605805, 779097, 811504, 817502,
-              819129, 820684, 821302, 827650)
+      start = c(1, 778358, 783949, 817070, 818778, 820528,
+                821060, 821920, 827276),
+      end = c(629038, 778965, 812265, 817508, 819129, 820854,
+              821302, 822085, 827768)
     ),
     strand = Rle(rep("*", 9)),
     name = paste0("macs3_peak_", 1:9),
-    score = c(45, 136, 571, 34, 348, 19, 21, 18, 410),
-    fold_change = c(3.87432, 9.11316, 17.90100, 3.75631, 18.99140,
-                    2.11016, 2.81354, 2.04786, 19.64450),
-    neg_log10pvalue_summit = c(7.34726, 16.71640, 63.09270, 6.15439,
-                               38.33860, 2.03903, 3.02567, 1.92558, 44.78700),
-    neg_log10qvalue_summit = c(4.54594, 13.68160, 57.17480, 3.44248,
-                               34.82890, 1.97269, 2.19277, 1.87557, 41.04510),
-    relative_summit_position = c(190928, 112, 280, 85, 199, 176, 155, 121, 256)
+    score = c(44, 273, 22, 151, 16, 22,
+              16, 15, 211),
+    fold_change = c(3.87706, 14.44370, 1.95860, 10.73150,
+                    1.63672, 2.45507, 1.62268, 1.60207,
+                    13.45720),
+    neg_log10pvalue_summit = c(7.38652, 33.21970, 3.65698, 18.65340,
+                               1.67215, 2.81122, 1.63474, 1.58195,
+                               24.85090),
+    neg_log10qvalue_summit = c(4.40811, 27.30180, 2.24623, 15.17000,
+                               1.64769, 2.24623, 1.61091, 1.55848,
+                               21.16080),
+    relative_summit_position = c(586203, 347, 27470, 273, 176, 155,
+                                 121, 150, 259)
   )
 
   # Fragment path
@@ -124,21 +129,28 @@ test_that("CallPeaks with cell barcodes works", {
   )
 
   output_cells <- GRanges(
-    seqnames = Rle(rep("chr1", 8)),
+    seqnames = Rle(rep("chr1", 10)),
     ranges = IRanges(
-      start = c(1, 778358, 817266, 818778, 820528, 821060, 821920, 827276),
-      end   = c(629052, 778948, 817418, 819129, 820684, 821302, 822085, 827648)
+      start = c(1, 778310, 783911, 817266, 818778, 820528,
+                821060, 821920, 826723, 827081),
+      end = c(629068, 778949, 815684, 817418, 819129, 820684,
+              821302, 822085, 826961, 827768)
     ),
-    strand = Rle(rep("*", 8)),
-    name = paste0("macs31_peak_", 1:8),
-    score = c(42, 374, 21, 21, 21, 21, 20, 293),
-    fold_change = c(3.87558, 16.62590, 3.51151, 2.68406, 2.68406,
-                    2.68406, 1.77240, 16.63400),
-    neg_log10pvalue_summit = c(7.36518, 43.33380, 4.85497, 3.60393,
-                               3.60393, 3.60393, 2.12080, 32.86260),
-    neg_log10qvalue_summit = c(4.26018, 37.41590, 2.16093, 2.16093,
-                               2.16093, 2.16093, 2.07912, 29.30640),
-    relative_summit_position = c(586214, 303, 48, 176, 78, 121, 101, 259)
+    strand = Rle(rep("*", 10)),
+    name = paste0("macs31_peak_", 1:10),
+    score = c(27, 193, 23, 23, 23, 23,
+              23, 23, 13, 156),
+    fold_change = c(2.93600, 12.96620, 1.93668, 2.78734,
+                    1.85823, 1.85823, 1.85823, 1.83960,
+                    1.49491, 11.30390),
+    neg_log10pvalue_summit = c(5.76998, 25.29540, 3.28146, 4.15548,
+                               2.55807, 2.55807, 2.55807, 2.44522,
+                               1.33995, 19.53180),
+    neg_log10qvalue_summit = c(2.71361, 19.37750, 2.31855, 2.31855,
+                               2.31855, 2.31855, 2.31855, 2.31855,
+                               1.32603, 15.62250),
+    relative_summit_position = c(586214, 280, 29224, 48, 176, 78,
+                                 121, 101, 98, 454)
   )
 
   # CallPeaks.Default with barcode path
@@ -200,22 +212,18 @@ test_that("CallPeaks group.by works", {
   expect_equal(
     object = CallPeaks(object = atac_small, group.by = "seurat_clusters"),
     expected = GRanges(
-      seqnames = Rle(rep("chr1", 9)),
+      seqnames = Rle(rep("chr1", 7)),
       ranges = IRanges(
-        start = c(1, 777690, 778275, 779231, 783782, 822569,
-                  823345, 826723, 827081),
-        end = c(773637, 777881, 779099, 779384, 822477, 822796,
-                823502, 826961, 827801)
+        start = c(1, 777690, 778275, 783767, 823345, 826723,
+                  827081),
+        end = c(773712, 777881, 779099, 822796, 823502, 826961,
+                827801)
       ),
-      strand = Rle(rep("*", 9)),
-      peak_called_in = c("cell5,cell4,cell3,cell2,cell1",
-                         "cell5",
+      strand = Rle(rep("*", 7)),
+      peak_called_in = c("cell2,cell3,cell5,cell1,cell4", "cell5",
                          "cell1,cell3,cell5,cell2,cell4",
-                         "cell2",
-                         "cell4,cell1,cell2,cell3,cell5",
-                         "cell2",
-                         "cell5",
-                         "cell3",
+                         "cell3,cell4,cell1,cell2,cell5",
+                         "cell5", "cell3",
                          "cell2,cell4,cell1,cell5,cell3")
     ),
     tolerance = 0.5
@@ -244,13 +252,13 @@ test_that("CallPeaks group.by & idents works", {
       idents = "cell5"
     ),
     expected = GRanges(
-      seqnames = "chr1",
+      seqnames = Rle(rep("chr1", 6)),
       ranges = IRanges(
-        start = c(1, 605581, 777690, 778386, 817265, 823345, 827404),
-        end = c(600580, 605805, 777881, 779099, 817508, 823502, 827607)
+        start = c(1, 777690, 778386, 817265, 823345, 827404),
+        end = c(773624, 777881, 779099, 817508, 823502, 827607)
       ),
-      strand = "*",
-      peak_called_in = rep("cell5", 7)
+      strand = Rle(rep("*", 6)),
+      peak_called_in = rep("cell5", 6)
     ),
     tolerance = 0.5
   )
@@ -261,14 +269,15 @@ test_that("CallPeaks group.by & idents works", {
       idents = c("cell1", "cell5")
     ),
     expected = GRanges(
-      seqnames = "chr1",
+      seqnames = Rle(rep("chr1", 6)),
       ranges = IRanges(
-        start = c(1, 777690, 778275, 783845, 817265, 818175, 823345, 827294),
-        end = c(773637, 777881, 779099, 814129, 817508, 822477, 823502, 827768)
+        start = c(1, 777690, 778275, 783797, 823345, 827294),
+        end = c(773658, 777881, 779099, 822489, 823502, 827768)
       ),
-      strand = "*",
-      peak_called_in = c("cell5,cell1", "cell5", "cell1,cell5", "cell1",
-                         "cell5", "cell1", "cell5", "cell1,cell5")
+      strand = Rle(rep("*", 6)),
+      peak_called_in = c("cell5,cell1", "cell5",
+                         "cell1,cell5", "cell1,cell5",
+                         "cell5", "cell1,cell5")
     ),
     tolerance = 0.5
   )
@@ -301,14 +310,15 @@ test_that("CallPeaks group.by & idents & cells works", {
       cells = Cells(atac_small)[1:50]
     ),
     expected = GRanges(
-      seqnames = "chr1",
+      seqnames = Rle(rep("chr1", 5)),
       ranges = IRanges(
-        start = c(1, 778275, 783756, 826723, 827294),
-        end   = c(773637, 778965, 822501, 826961, 827768)
+        start = c(1, 778275, 783746, 826723, 827294),
+        end = c(773658, 778965, 822568, 826961, 827768)
       ),
-      strand = "*",
+      strand = Rle(rep("*", 5)),
       peak_called_in = c("cell3,cell1", "cell1,cell3",
-                         "cell3,cell1", "cell3", "cell1,cell3")
+                         "cell3,cell1", "cell3",
+                         "cell1,cell3")
     ),
     tolerance = 0.5
   )
@@ -333,22 +343,23 @@ test_that("CallPeaks broad option works", {
   expect_equal(
     object = CallPeaks(object = atac_small, broad = TRUE, name = "macs3"),
     expected = GRanges(
-      seqnames = "chr1",
+      seqnames = Rle(rep("chr1", 7)),
       ranges = IRanges(
-        start = c(1, 778386, 783950, 817070, 818778, 820528,
-                  821920, 823345, 826723),
-        end   = c(629018, 779097, 812265, 817508, 819129, 821302,
-                  822085, 823502, 827768)
+        start = c(778358, 783920, 817070, 818778, 820528, 821920,
+                  826703),
+        end = c(778965, 812344, 817508, 819129, 821302, 822085,
+                827801)
       ),
-      strand = "*",
-      name = paste0("macs3_peak_", 1:9),
-      score = c(21, 241, 20, 78, 19, 16, 10, 11, 119),
-      fold_change = c(1.00103, 9.33481, 1.00555, 5.71701, 2.11016,
-                      1.87752, 1.34606, 1.56325, 7.61677),
-      neg_log10pvalue_summit = c(4.46216, 26.96830, 4.07226, 9.23500,
-                                 2.03903, 1.73695, 1.06585, 1.18023, 14.00300),
-      neg_log10qvalue_summit = c(2.12409, 24.13070, 2.00120, 7.80066,
-                                 1.97269, 1.68636, 1.04291, 1.15680, 11.94190)
+      strand = Rle(rep("*", 7)),
+      name = paste0("macs3_peak_", 1:7),
+      score = c(136, 21, 41, 16, 16, 15,
+                41),
+      fold_change = c(8.57597, 1.00173, 4.01305, 1.63672,
+                      1.63504, 1.59687, 3.78735),
+      neg_log10pvalue_summit = c(16.82390, 4.38498, 5.69187, 1.67215,
+                                 1.66220, 1.56901, 5.27843),
+      neg_log10qvalue_summit = c(13.64810, 2.13320, 4.13626, 1.64769,
+                                 1.63516, 1.54557, 4.12980)
     ),
     tolerance = 0.5
   )
@@ -365,26 +376,28 @@ test_that("CallPeaks multiple fragments works", {
   expect_equal(
     object = CallPeaks(object = combined, name = "macs3", verbose = FALSE),
     expected = GRanges(
-      seqnames = "chr1",
+      seqnames = Rle(rep("chr1", 11)),
       ranges = IRanges(
-        start = c(1, 190825, 195825, 605581, 778386, 811334, 817148,
-                  818778, 820528, 821060, 823345, 827276),
-        end   = c(185824, 191033, 581197, 605805, 779097, 811504, 817502,
-                  819129, 820684, 821302, 823502, 827768)
+        start = c(1, 186132, 591181, 778358, 783966, 817070,
+                  818778, 820528, 821060, 821920, 827276),
+        end = c(185824, 581231, 629004, 778965, 812069, 817508,
+                819129, 820854, 821302, 822085, 827768)
       ),
-      strand = "*",
-      name = paste0("macs3_peak_", 1:12),
-      score = c(62, 92, 33, 276, 1177, 67, 704, 19, 19, 19, 13, 831),
-      fold_change = c(4.79271, 6.57353, 2.93650, 15.90450, 20.69980, 6.19605,
-                      28.75140, 2.71239, 3.79735, 2.59082, 1.76171, 26.64010),
-      neg_log10pvalue_summit = c(8.91486, 12.04250, 5.78030, 30.67050,
-                                 123.65500, 9.95989, 73.91090, 2.75106,
-                                 4.53877, 2.56963, 1.40638, 86.91940),
-      neg_log10qvalue_summit = c(6.25629, 9.24149, 3.15374, 27.63560,
-                                 117.73700, 7.24798, 70.40790, 1.99291,
-                                 1.99412, 1.99291, 1.35706, 83.17760),
-      relative_summit_position = c(10192, 104, 72182, 112, 280, 85,
-                                   199, 176, 155, 121, 79, 259)
+      strand = Rle(rep("*", 11)),
+      name = paste0("macs3_peak_", 1:11),
+      score = c(29, 29, 29, 581, 22, 312,
+                19, 22, 18, 17, 435),
+      fold_change = c(2.93790, 2.93790, 2.93790, 18.36210,
+                      2.87831, 17.57120, 2.07768, 3.46280,
+                      2.04770, 2.00432, 19.77290),
+      neg_log10pvalue_summit = c(5.80978, 5.80978, 5.80978, 64.03190,
+                                 4.91356, 34.71430, 1.97919, 4.00245,
+                                 1.92530, 1.84944, 47.19540),
+      neg_log10qvalue_summit = c(2.98702, 2.98702, 2.98702, 58.11400,
+                                 2.25785, 31.28020, 1.91277, 2.25785,
+                                 1.86020, 1.78451, 43.50530),
+      relative_summit_position = c(77188, 4797, 14512, 347, 27453, 273,
+                                   176, 155, 121, 150, 259)
     ),
     tolerance = 0.5
   )
@@ -402,10 +415,14 @@ test_that("CallPeaks multiple fragments works", {
 
   expect_s4_class(groupby_combined, "GRanges")
   expect_type(groupby_separate, "list")
+  # one GRanges per group and fragment file
   expect_length(
     object = groupby_separate,
-    n = 5
+    n = 10
   )
+  expect_true(all(vapply(
+    X = groupby_separate, FUN = is, FUN.VALUE = logical(1), class2 = "GRanges"
+  )))
 
   expect_length(
     object = CallPeaks(
@@ -414,7 +431,7 @@ test_that("CallPeaks multiple fragments works", {
       group.by = "seurat_clusters",
       idents = c("cell1", "cell2")
     ),
-    n = 2
+    n = 4
   )
 })
 
@@ -540,9 +557,491 @@ test_that("CallPeaks group.by skips small groups split across fragment files", {
   peaks <- suppressWarnings(CallPeaks(
     object = obj, group.by = "grp", combine.peaks = FALSE, verbose = FALSE
   ))
-  expect_length(object = peaks, n = 2)
+  # "rest" has peaks in both fragment files, "mixed" only in the second
+  expect_length(object = peaks, n = 3)
+  expect_true(all(vapply(
+    X = peaks, FUN = is, FUN.VALUE = logical(1), class2 = "GRanges"
+  )))
   idents <- vapply(
     X = peaks, FUN = function(x) unique(x = x$ident), FUN.VALUE = character(1)
   )
-  expect_setequal(object = idents, expected = c("rest", "mixed"))
+  expect_equal(object = sort(x = idents), expected = c("mixed", "rest", "rest"))
+})
+
+test_that("CallPeaks group.by ignores cells with an NA group", {
+  skip_if(
+    Sys.which("macs3") == "",
+    message = "macs3 command line tool not found, skipping test-callpeaks"
+  )
+  obj <- atac_small
+  grp <- rep(x = "a", times = ncol(x = obj))
+  grp[seq_len(length.out = ncol(x = obj) / 2)] <- NA
+  obj$grp <- grp
+  expect_no_warning(
+    peaks <- CallPeaks(
+      object = obj, group.by = "grp", combine.peaks = FALSE, verbose = FALSE
+    )
+  )
+  expect_length(object = peaks, n = 1)
+  expect_equal(object = unique(x = peaks[[1]]$ident), expected = "a")
+})
+
+test_that("CallPeaks counts each unique fragment once", {
+  skip_if(
+    Sys.which("macs3") == "",
+    message = "macs3 command line tool not found, skipping test-callpeaks"
+  )
+  # 200 fragments whose duplicate counts (column 5) sum to 394
+  frag.lines <- read.table(file = fpath, sep = "\t", comment.char = "#")
+  expect_equal(nrow(x = frag.lines), 200)
+  expect_equal(sum(frag.lines[[5]]), 394)
+  macs.total <- function(...) {
+    outdir <- tempfile(pattern = "callpeaks")
+    dir.create(path = outdir)
+    on.exit(expr = unlink(x = outdir, recursive = TRUE))
+    CallPeaks(
+      object = fpath, outdir = outdir, cleanup = FALSE, name = "mc",
+      verbose = FALSE, ...
+    )
+    xls <- readLines(con = file.path(outdir, "mc_peaks.xls"))
+    total <- grep(
+      pattern = "total fragments in treatment", x = xls, value = TRUE
+    )
+    as.numeric(x = sub(pattern = ".*: *", replacement = "", x = total))
+  }
+  expect_equal(object = macs.total(), expected = 200)
+  # a user-supplied --max-count takes precedence
+  expect_equal(
+    object = macs.total(additional.args = "--max-count 0"), expected = 394
+  )
+})
+
+test_that("macs3 command quotes paths and passes all fragment files", {
+  files <- c("/data/frag one.tsv.gz", "/data/frag two.tsv.gz")
+  macs <- "/opt/my tools/macs3"
+  for (mode in c("callpeak", "hmmratac")) {
+    cmd <- macs3_command(
+      macs3.path = macs,
+      mode = mode,
+      object = files,
+      barcodes = "/data/my barcodes.txt",
+      name = "test",
+      outdir = "/data/out dir",
+      additional.args = c("-q 0.01", "--min-length 100")
+    )
+    expect_length(object = cmd, n = 1)
+    expect_true(startsWith(x = cmd, prefix = paste0(shQuote(macs), " ")))
+    flag <- ifelse(test = mode == "callpeak", yes = " -t ", no = " -i ")
+    expect_true(grepl(
+      pattern = paste0(flag, paste(shQuote(files), collapse = " ")),
+      x = cmd,
+      fixed = TRUE
+    ))
+    expect_true(grepl(pattern = "-q 0.01 --min-length 100", x = cmd))
+  }
+})
+
+# Fake macs3 executable that runs `body` (shell code, with $name and $outdir
+# set from the -n and --outdir arguments). If version.log is set, each
+# `macs3 --version` call appends a line to that file.
+fake_macs3 <- function(dir, body, version.log = NULL, version = "3.1.0") {
+  log.cmd <- if (is.null(x = version.log)) {
+    ""
+  } else {
+    paste0("echo x >> ", shQuote(string = version.log), "; ")
+  }
+  macs <- file.path(dir, "macs3")
+  writeLines(
+    text = c(
+      "#!/bin/sh",
+      paste0(
+        "if [ \"$1\" = \"--version\" ]; then ", log.cmd,
+        "echo \"macs3 ", version, "\"; exit 0; fi"
+      ),
+      "prev=''",
+      "for a in \"$@\"; do",
+      "  case \"$prev\" in -n) name=\"$a\";; --outdir) outdir=\"$a\";; esac",
+      "  prev=\"$a\"",
+      "done",
+      body
+    ),
+    con = macs
+  )
+  Sys.chmod(paths = macs, mode = "0755")
+  return(macs)
+}
+
+test_that("CallPeaks hmmratac runs one command on all fragment files", {
+  skip_on_os(os = "windows")
+  # a path containing a space must be quoted
+  bindir <- file.path(tempfile(pattern = "fake"), "macs3 bin")
+  dir.create(path = bindir, recursive = TRUE)
+  on.exit(expr = unlink(x = dirname(path = bindir), recursive = TRUE))
+  args.file <- file.path(bindir, "args.txt")
+  macs <- fake_macs3(
+    dir = bindir,
+    body = c(
+      paste0("printf '%s\\n' \"$@\" > ", shQuote(args.file)),
+      paste0(
+        "printf 'chr1\\t100\\t200\\tp1\\t10\\t.\\t2\\t3\\t4\\t50\\n' > ",
+        "\"$outdir/${name}_accessible_regions.narrowPeak\""
+      )
+    )
+  )
+  outdir <- file.path(dirname(path = bindir), "out")
+  dir.create(path = outdir)
+  gr <- CallPeaks(
+    object = c(fpath, fpath_headered),
+    macs3.path = macs,
+    mode = "hmmratac",
+    outdir = outdir,
+    verbose = FALSE
+  )
+  expect_length(object = gr, n = 1)
+  args <- readLines(con = args.file)
+  expect_equal(object = args[1:4], expected = c(
+    "hmmratac", "-i", fpath, fpath_headered
+  ))
+})
+
+test_that("macs3 command expands a leading tilde in the macs3 path", {
+  cmd <- macs3_command(
+    macs3.path = "~/bin/macs3",
+    mode = "callpeak",
+    object = "/data/frags.tsv.gz",
+    name = "test",
+    outdir = "/data/out"
+  )
+  expect_false(grepl(pattern = "~", x = cmd, fixed = TRUE))
+  expect_true(startsWith(
+    x = cmd,
+    prefix = shQuote(string = path.expand(path = "~/bin/macs3"))
+  ))
+})
+
+test_that("CallPeaks rejects hmmratac with broad before the macs3 check", {
+  # macs3.path does not exist, so reaching the path check gives another error
+  for (object in list(fpath, atac_small, atac_small[["peaks"]], frags)) {
+    expect_error(
+      object = CallPeaks(
+        object = object,
+        macs3.path = "/nonexistent/macs3",
+        mode = "hmmratac",
+        broad = TRUE,
+        cells = cells,
+        verbose = FALSE
+      ),
+      regexp = "broad = TRUE is not supported"
+    )
+  }
+  expect_error(
+    object = CallPeaks(
+      object = atac_small,
+      macs3.path = "/nonexistent/macs3",
+      mode = "notamode",
+      verbose = FALSE
+    ),
+    regexp = "Invalid macs3 command"
+  )
+})
+
+test_that("CallPeaks returns empty GRanges when macs3 calls no peaks", {
+  skip_on_os(os = "windows")
+  dir <- tempfile(pattern = "fakemacs")
+  dir.create(path = file.path(dir, "out"), recursive = TRUE)
+  on.exit(expr = unlink(x = dir, recursive = TRUE))
+  # macs3 writes empty files when no peaks are called
+  macs <- fake_macs3(
+    dir = dir,
+    body = c(
+      ": > \"$outdir/${name}_peaks.narrowPeak\"",
+      ": > \"$outdir/${name}_peaks.xls\"",
+      ": > \"$outdir/${name}_summits.bed\""
+    )
+  )
+  outdir <- file.path(dir, "out")
+  # expect only the no-peaks warning, not a ClipPeaks seqlengths warning
+  warns <- character()
+  gr <- withCallingHandlers(
+    expr = CallPeaks(
+      object = fpath,
+      macs3.path = macs,
+      outdir = outdir,
+      seqlengths = c(chr1 = 1e6),
+      verbose = FALSE
+    ),
+    warning = function(w) {
+      warns <<- c(warns, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  expect_length(object = warns, n = 1)
+  expect_match(object = warns, regexp = "No peaks were called by macs3")
+  expect_s4_class(object = gr, class = "GRanges")
+  expect_length(object = gr, n = 0)
+  expect_length(object = list.files(path = outdir), n = 0)
+})
+
+test_that("CallPeaks removes temporary files when macs3 fails", {
+  skip_on_os(os = "windows")
+  dir <- tempfile(pattern = "fakemacs")
+  dir.create(path = file.path(dir, "out"), recursive = TRUE)
+  on.exit(expr = unlink(x = dir, recursive = TRUE))
+  macs <- fake_macs3(
+    dir = dir,
+    body = c(
+      ": > \"$outdir/${name}_peaks.xls\"",
+      "echo 'macs3 failed' >&2",
+      "exit 1"
+    )
+  )
+  outdir <- file.path(dir, "out")
+  # the barcode file and the partial macs3 output are removed
+  expect_error(
+    object = CallPeaks(
+      object = frags,
+      cells = names(x = frags@cells)[1:50],
+      macs3.path = macs,
+      outdir = outdir,
+      verbose = FALSE
+    ),
+    regexp = "macs3 failed"
+  )
+  expect_length(object = list.files(path = outdir), n = 0)
+
+  expect_error(
+    object = CallPeaks(
+      object = frags,
+      cells = names(x = frags@cells)[1:50],
+      macs3.path = macs,
+      outdir = outdir,
+      name = "keep",
+      cleanup = FALSE,
+      verbose = FALSE
+    ),
+    regexp = "macs3 failed"
+  )
+  expect_setequal(
+    object = list.files(path = outdir),
+    expected = c("keep_barcodes.txt", "keep_peaks.xls")
+  )
+})
+
+test_that("CallPeaks does not remove a user-supplied barcode file", {
+  skip_on_os(os = "windows")
+  dir <- tempfile(pattern = "fakemacs")
+  dir.create(path = file.path(dir, "out"), recursive = TRUE)
+  on.exit(expr = unlink(x = dir, recursive = TRUE))
+  macs <- fake_macs3(
+    dir = dir,
+    body = ": > \"$outdir/${name}_peaks.narrowPeak\""
+  )
+  bc.file <- file.path(dir, "my_barcodes.txt")
+  writeLines(text = bc, con = bc.file)
+  expect_warning(
+    gr <- CallPeaks(
+      object = fpath,
+      barcodes = bc.file,
+      macs3.path = macs,
+      outdir = file.path(dir, "out"),
+      cleanup = TRUE,
+      verbose = FALSE
+    ),
+    regexp = "No peaks were called by macs3"
+  )
+  expect_true(file.exists(bc.file))
+})
+
+test_that("CallPeaks checks the macs3 version once", {
+  skip_on_os(os = "windows")
+  dir <- tempfile(pattern = "fakemacs")
+  dir.create(path = file.path(dir, "out"), recursive = TRUE)
+  on.exit(expr = unlink(x = dir, recursive = TRUE))
+  version.log <- file.path(dir, "version.log")
+  macs <- fake_macs3(
+    dir = dir,
+    body = paste0(
+      "printf 'chr1\\t100\\t200\\tp1\\t10\\t.\\t2\\t3\\t4\\t50\\n' > ",
+      "\"$outdir/${name}_accessible_regions.narrowPeak\""
+    ),
+    version.log = version.log
+  )
+  gr <- CallPeaks(
+    object = atac_small,
+    group.by = "seurat_clusters",
+    macs3.path = macs,
+    mode = "hmmratac",
+    outdir = file.path(dir, "out"),
+    verbose = FALSE
+  )
+  expect_s4_class(object = gr, class = "GRanges")
+  expect_length(object = readLines(con = version.log), n = 1)
+})
+
+test_that("CallPeaks errors for macs3 older than the minimum version", {
+  skip_on_os(os = "windows")
+  dir <- tempfile(pattern = "oldmacs")
+  dir.create(path = dir)
+  on.exit(expr = unlink(x = dir, recursive = TRUE))
+  macs <- fake_macs3(dir = dir, body = "exit 0", version = "3.0.4")
+  for (mode in c("callpeak", "hmmratac")) {
+    expect_error(
+      object = CallPeaks(
+        object = fpath, macs3.path = macs, mode = mode, outdir = dir,
+        verbose = FALSE
+      ),
+      regexp = "requires MACS3 >= 3.1.0 \\(found 3.0.4\\)"
+    )
+  }
+})
+
+test_that("CallPeaks on a Fragment2 without a cell map uses the cell names", {
+  skip_if(
+    Sys.which("macs3") == "",
+    message = "macs3 command line tool not found, skipping test-callpeaks"
+  )
+  frags.nocells <- CreateFragmentObject(path = fpath, verbose = FALSE)
+  expect_null(object = GetFragmentData(object = frags.nocells, slot = "cells"))
+  use.cells <- names(x = frags@cells)[1:50]
+  expect_no_warning(
+    gr <- CallPeaks(
+      object = frags.nocells,
+      cells = use.cells,
+      name = "macs31",
+      verbose = FALSE
+    )
+  )
+  expect_gt(length(x = gr), 0)
+  expect_equal(
+    object = gr,
+    expected = CallPeaks(
+      object = frags,
+      cells = use.cells,
+      name = "macs31",
+      verbose = FALSE
+    )
+  )
+})
+
+test_that("CallPeaks keeps groups whose sanitised names collide separate", {
+  skip_if(
+    Sys.which("macs3") == "",
+    message = "macs3 command line tool not found, skipping test-callpeaks"
+  )
+  obj <- atac_small
+  obj$grp <- c(rep("CD4 T", 50), rep("CD4_T", ncol(x = obj) - 50))
+  outdir <- tempfile(pattern = "callpeaks")
+  dir.create(path = outdir)
+  on.exit(expr = unlink(x = outdir, recursive = TRUE))
+  peaks <- CallPeaks(
+    object = obj,
+    group.by = "grp",
+    combine.peaks = FALSE,
+    outdir = outdir,
+    cleanup = FALSE,
+    verbose = FALSE
+  )
+  expect_length(object = peaks, n = 2)
+  expect_equal(
+    object = vapply(
+      X = peaks, FUN = function(x) unique(x = x$ident), FUN.VALUE = character(1)
+    ),
+    expected = c("CD4 T", "CD4_T")
+  )
+  expect_length(
+    object = list.files(path = outdir, pattern = "_barcodes\\.txt$"), n = 2
+  )
+  expect_length(
+    object = list.files(path = outdir, pattern = "_peaks\\.narrowPeak$"), n = 2
+  )
+  expect_false(isTRUE(all.equal(
+    target = granges(x = peaks[[1]]), current = granges(x = peaks[[2]])
+  )))
+})
+
+test_that("CallPeaks group.by in parallel sends only the assay to workers", {
+  skip_if(
+    Sys.which("macs3") == "",
+    message = "macs3 command line tool not found, skipping test-callpeaks"
+  )
+  skip_if_not(future::supportsMulticore())
+  obj <- atac_small
+  obj$grp <- c(rep("CD4 T", 50), rep("CD4_T", ncol(x = obj) - 50))
+  sequential <- CallPeaks(
+    object = obj, group.by = "grp", combine.peaks = FALSE, verbose = FALSE
+  )
+  # a large unused assay that would exceed future.globals.maxSize
+  big <- matrix(
+    data = 1, nrow = 20000, ncol = ncol(x = obj),
+    dimnames = list(paste0("g", 1:20000), colnames(x = obj))
+  )
+  obj[["big"]] <- CreateAssayObject(counts = big)
+  expect_gt(object = as.numeric(object.size(x = obj)), expected = 1e7)
+  old.plan <- future::plan(strategy = "multicore", workers = 2)
+  old.opts <- options(future.globals.maxSize = 5e6)
+  on.exit(expr = {
+    future::plan(old.plan)
+    options(old.opts)
+  })
+  parallel <- CallPeaks(
+    object = obj, group.by = "grp", combine.peaks = FALSE, verbose = FALSE
+  )
+  expect_equal(object = parallel, expected = sequential)
+})
+
+test_that("CallPeaks group names stay unique with the fragment file index", {
+  skip_on_os(os = "windows")
+  dir <- tempfile(pattern = "fakemacs")
+  dir.create(path = file.path(dir, "out"), recursive = TRUE)
+  dir.create(path = file.path(dir, "frags"))
+  on.exit(expr = unlink(x = dir, recursive = TRUE))
+  name.log <- file.path(dir, "names.log")
+  macs <- fake_macs3(
+    dir = dir,
+    body = c(
+      paste0("echo \"$name\" >> ", shQuote(string = name.log)),
+      paste0(
+        "printf 'chr1\\t100\\t200\\tp1\\t10\\t.\\t2\\t3\\t4\\t50\\n' > ",
+        "\"$outdir/${name}_peaks.narrowPeak\""
+      )
+    )
+  )
+  # 11 fragment files: group "11" is in file 1 and group "1" is in file 11,
+  # so pasting the file index onto the group name gives "111" for both
+  obj <- atac_small
+  cn <- colnames(x = obj)
+  file.idx <- c(rep(1, 10), rep(11, 10), rep(2:10, length.out = 80))
+  frag.list <- lapply(X = 1:11, FUN = function(k) {
+    fp <- file.path(dir, "frags", paste0("f", k, ".tsv.gz"))
+    file.copy(from = fpath, to = fp)
+    file.copy(from = paste0(fpath, ".tbi"), to = paste0(fp, ".tbi"))
+    use <- cn[file.idx == k]
+    CreateFragmentObject(
+      path = fp,
+      cells = setNames(object = use, nm = use),
+      validate.fragments = FALSE,
+      verbose = FALSE
+    )
+  })
+  Fragments(obj) <- NULL
+  Fragments(obj) <- frag.list
+  obj$grp <- c(rep("11", 10), rep("1", 10), rep("other", 80))
+  peaks <- suppressWarnings(CallPeaks(
+    object = obj,
+    group.by = "grp",
+    macs3.path = macs,
+    outdir = file.path(dir, "out"),
+    combine.peaks = FALSE,
+    verbose = FALSE
+  ))
+  run.names <- readLines(con = name.log)
+  expect_length(object = run.names, n = 11)
+  expect_false(anyDuplicated(x = run.names) > 0)
+  expect_true(all(c("11_1", "1_11") %in% run.names))
+  expect_setequal(
+    object = vapply(
+      X = peaks, FUN = function(x) unique(x = x$ident), FUN.VALUE = character(1)
+    ),
+    expected = c("11", "1", "other")
+  )
 })

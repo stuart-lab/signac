@@ -36,8 +36,9 @@ NULL
 #' @param seqlengths Chromosome lengths used to define the genomic tiles. Can be
 #' a named numeric vector of chromosome lengths, or any object with a
 #' `seqlengths` method such as a `BSgenome` or [Seqinfo::Seqinfo()] object. If
-#' `NULL`, the chromosome lengths stored in the object are used; note that these
-#' are frequently unset, in which case `seqlengths` must be supplied.
+#' `NULL`, the chromosome lengths stored in the requested assay are used (for a
+#' [GRangesAssay-class] only); note that these are frequently unset, in which
+#' case `seqlengths` must be supplied.
 #' @param outdir Directory to write the output bigwig files. Defaults to the
 #' current working directory.
 #' @param temp.dir Directory to write the intermediate per-group bed files.
@@ -97,15 +98,24 @@ ExportBigwig <- function(
       "BiocManager::install('rtracklayer')"
     )
   }
-  if (length(x = Fragments(object = object)) == 0) {
-    stop("This object does not have Fragments, cannot generate bigwig.")
-  }
   assay <- assay %||% DefaultAssay(object = object)
+  if (!inherits(x = object[[assay]], what = "ChromatinAssay5")) {
+    stop("The requested assay (", assay, ") is not a ChromatinAssay5.")
+  }
+  if (length(x = Fragments(object = object[[assay]])) == 0) {
+    stop(
+      "The ", assay, " assay does not have Fragments, cannot generate bigwig."
+    )
+  }
   # a NULL normMethod is equivalent to applying no normalization
   normMethod <- normMethod %||% "none"
 
-  # Resolve chromosome lengths, falling back to the object's seqinfo
-  chromLengths <- seqlengths %||% seqlengths(x = object)
+  # Resolve chromosome lengths, falling back to the assay's seqinfo
+  chromLengths <- seqlengths
+  if (is.null(x = chromLengths) &&
+      inherits(x = object[[assay]], what = "GRangesAssay")) {
+    chromLengths <- seqlengths(x = object[[assay]])
+  }
   if (!is.numeric(x = chromLengths)) {
     # extract a named length vector from a Seqinfo, BSgenome, etc.
     chromLengths <- Seqinfo::seqlengths(x = chromLengths)
@@ -145,12 +155,14 @@ ExportBigwig <- function(
   )
   # match the group name sanitization done by SplitFragments so that the bed
   # file names we read back line up with the files that were written
-  group.cells <- names(x = obj.groups)
-  obj.groups <- gsub(pattern = " ", replacement = "_", x = obj.groups)
-  obj.groups <- gsub(
-    pattern = .Platform$file.sep, replacement = "_", x = obj.groups
-  )
-  names(x = obj.groups) <- group.cells
+  obj.groups <- SanitizeGroupNames(groups = obj.groups)
+  # SplitFragments writes a bed file for every non-NA group, including groups
+  # with no cells in the assay
+  bed.groups <- unique(x = obj.groups[!is.na(x = obj.groups)])
+  # only cells in the assay are exported, so count and normalize over those
+  obj.groups <- obj.groups[
+    names(x = obj.groups) %in% colnames(x = object[[assay]])
+  ]
   # true number of cells per group (used for 'ncells' normalization; deriving
   # this from the bed files would undercount cells when fragment-file barcodes
   # collide across multiple fragment files)
@@ -163,34 +175,6 @@ ExportBigwig <- function(
     )
     return(list())
   }
-  # Remove any pre-existing split bed files so we do not append to stale data
-  lapply(X = GroupsNames, FUN = function(x) {
-    fn <- paste0(temp.dir, .Platform$file.sep, x, ".bed")
-    if (file.exists(fn)) {
-      message(
-        sprintf(
-          paste0(
-            "The group \"%s\" is already present in the temporary folder ",
-            "and will be overwritten !"
-          ),
-          x
-        )
-      )
-      file.remove(fn)
-    }
-  })
-  # Split the fragment file for each group into the temporary directory
-  SplitFragments(
-    object = object,
-    assay = assay,
-    group.by = group.by,
-    idents = idents,
-    outdir = temp.dir,
-    file.suffix = "",
-    append = TRUE,
-    buffer_length = 256L,
-    verbose = verbose
-  )
   # Determine the per-group normalization factor. For a metadata column we sum
   # the values over the cells in each group here (keyed by group name), since
   # the object cell names do not necessarily match the cell barcodes written to
@@ -216,8 +200,39 @@ ExportBigwig <- function(
       INDEX = obj.groups,
       FUN = sum
     )
+    # a zero or missing total would give NaN or infinite scores
+    bad.norm <- GroupsNames[
+      !is.finite(x = normBy[GroupsNames]) | normBy[GroupsNames] == 0
+    ]
+    if (length(x = bad.norm) > 0) {
+      stop(
+        "The sum of the '", normMethod, "' metadata column is zero or not ",
+        "finite (eg contains NA) for group(s): ",
+        paste(bad.norm, collapse = ", ")
+      )
+    }
   }
 
+  # remove the split bed files on exit, so they are also removed on error
+  if (cleanup) {
+    bedfiles <- file.path(temp.dir, paste0(bed.groups, ".bed"))
+    on.exit(expr = unlink(x = bedfiles), add = TRUE)
+  }
+  # the split bed files keep the fragment file sequence names, which can differ
+  # from the object's (Fragment2 seqlevels mapping)
+  seqmap <- CombineSeqmaps(fragments = Fragments(object = object[[assay]]))
+  # Split the fragment file for each group into the temporary directory
+  SplitFragments(
+    object = object,
+    assay = assay,
+    group.by = group.by,
+    idents = idents,
+    outdir = temp.dir,
+    file.suffix = "",
+    append = TRUE,
+    buffer_length = 256L,
+    verbose = verbose
+  )
   if (verbose) {
     message("Creating tiles")
   }
@@ -246,17 +261,38 @@ ExportBigwig <- function(
     normMethod = normMethod,
     cutoff = cutoff,
     outdir = outdir,
-    bed.dir = temp.dir
+    bed.dir = temp.dir,
+    seqmap = seqmap
   )
-  # remove the intermediate split bed files (written for every group, including
-  # those below minCells)
-  if (cleanup) {
-    bedfiles <- file.path(
-      temp.dir, paste0(unique(x = obj.groups), ".bed")
-    )
-    file.remove(bedfiles[file.exists(bedfiles)])
-  }
+  # drop groups with no bed file
+  covFiles <- Filter(f = Negate(f = is.null), x = covFiles)
   return(covFiles)
+}
+
+# Combine the seqlevels mappings of a list of Fragment2 objects
+#
+# @param fragments A list of Fragment2 objects
+# @return A named character vector (see MapSeqnames) or NULL if no fragment
+# object stores a mapping
+CombineSeqmaps <- function(fragments) {
+  # drop list names, or unlist() would prefix them to the sequence names
+  seqmap <- unlist(x = unname(obj = lapply(
+    X = fragments,
+    FUN = GetFragmentData,
+    slot = "seqlevels"
+  )))
+  if (is.null(x = seqmap)) {
+    return(NULL)
+  }
+  seqmap <- seqmap[!duplicated(x = paste(names(x = seqmap), seqmap))]
+  conflict <- unique(x = seqmap[duplicated(x = seqmap)])
+  if (length(x = conflict) > 0) {
+    stop(
+      "Fragment files map the same sequence name to different sequences in ",
+      "the object: ", paste(conflict, collapse = ", ")
+    )
+  }
+  return(seqmap)
 }
 
 # Helper function for ExportBigwig
@@ -281,9 +317,13 @@ ExportBigwig <- function(
 # @param outdir The output directory for the bigwig file
 # @param bed.dir Directory containing the per-group bed file to read. If NULL,
 # uses outdir.
+# @param seqmap Mapping of sequence names in the fragment files to sequence
+# names in the object (see MapSeqnames). If NULL, the names are the same.
+#
+# @return The path to the bigwig file, or NULL if the group has no bed file
 #
 #' @importFrom GenomicRanges seqnames GRanges
-#' @importFrom IRanges coverage
+#' @importFrom IRanges coverage ranges
 #' @importFrom S4Vectors mcols
 #' @importFrom BiocGenerics start end
 #' @importFrom Matrix sparseMatrix rowSums
@@ -298,22 +338,32 @@ CreateBWGroup <- function(
   normMethod,
   cutoff,
   outdir,
-  bed.dir = NULL
+  bed.dir = NULL,
+  seqmap = NULL
 ) {
-  if (!requireNamespace("rtracklayer", quietly = TRUE)) {
-    message(
-      "Please install rtracklayer. ",
-      "http://www.bioconductor.org/packages/rtracklayer/"
+  bed.dir <- bed.dir %||% outdir
+  normMethod <- tolower(x = normMethod)
+  # SplitFragments skips unreadable (eg remote) fragment files, so the group's
+  # bed file may not exist
+  bed.file <- paste0(bed.dir, .Platform$file.sep, groupNamei, ".bed")
+  if (!file.exists(bed.file)) {
+    warning(
+      "No fragments were written for group ", groupNamei,
+      ", skipping this group",
+      call. = FALSE
     )
     return(NULL)
   }
-  bed.dir <- bed.dir %||% outdir
-  normMethod <- tolower(x = normMethod)
-  # Read the fragments file associated with the group
-  fragi <- rtracklayer::import(
-    paste0(bed.dir, .Platform$file.sep, groupNamei, ".bed"),
-    format = "bed"
-  )
+  fragi <- rtracklayer::import(bed.file, format = "bed")
+  if (!is.null(x = seqmap) && length(x = fragi) > 0) {
+    fragi <- GRanges(
+      seqnames = MapSeqnames(
+        x = seqnames(x = fragi), seqmap = seqmap, to = "object"
+      ),
+      ranges = ranges(x = fragi),
+      name = fragi$name
+    )
+  }
   cellGroupi <- unique(x = fragi$name)
   # Open the writing bigwig file
   covFile <- file.path(

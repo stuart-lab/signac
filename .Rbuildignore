@@ -21,8 +21,8 @@ benchmark/
 CONTRIBUTING.md
 .ipynb_checkpoints/
 build.sh
-^.*\\.err$
-^.*\\.out$
+\.err$
+\.out$
 ^data-raw$
 ^signac-private\.Rproj$
 .lintr
@@ -32,4 +32,6 @@ build.sh
 ^CLAUDE\.md$
 (^|/)__pycache__($|/)
 \.py[co]$
-^Rplots\.pdf$
+(^|/)Rplots\.pdf$
+^tests/testthat/_problems$
+\.bi$

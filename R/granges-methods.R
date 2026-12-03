@@ -1,6 +1,7 @@
 #' @include generics.R
 #' @importFrom SeuratObject DefaultAssay
 #' @importFrom GenomicRanges granges
+#' @importFrom S4Vectors isTRUEorFALSE
 NULL
 
 #' Access genomic ranges for GRangesAssay objects
@@ -35,7 +36,14 @@ setMethod(
         "does not support the 'use.mcols' argument"
       )
     }
-    slot(object = x, name = "ranges")
+    if (!isTRUEorFALSE(x = use.names)) {
+      stop("'use.names' must be TRUE or FALSE")
+    }
+    ranges <- slot(object = x, name = "ranges")
+    if (!use.names) {
+      names(x = ranges) <- NULL
+    }
+    ranges
   }
 )
 
@@ -52,6 +60,6 @@ setMethod(
       )
     }
     assay <- DefaultAssay(object = x)
-    granges(x = x[[assay]])
+    granges(x = x[[assay]], use.names = use.names)
   }
 )

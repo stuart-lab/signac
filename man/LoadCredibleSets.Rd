@@ -4,13 +4,20 @@
 \alias{LoadCredibleSets}
 \title{Load fine-mapping credible sets}
 \usage{
-LoadCredibleSets(credset.file, credset.threshold = 0.01)
+LoadCredibleSets(
+  credset.file,
+  credset.threshold = 0.01,
+  ssf.chromosomes = TRUE
+)
 }
 \arguments{
 \item{credset.file}{Path to credible set file}
 
 \item{credset.threshold}{Posterior inclusion probability threshold
 (default: 0.01)}
+
+\item{ssf.chromosomes}{Convert the chromosome codes 23 and 24 to X and Y
+(see Details)}
 }
 \value{
 data.frame with columns: chromosome, base_pair_location, pip,
@@ -27,5 +34,9 @@ returned as \code{base_pair_location}.
 Column matching is case-insensitive. Variants with cs = -1 are not in a
 credible set. Variants with a missing (\code{NA}) \code{pip} or \code{cs} value are
 removed.
+
+Chromosome codes \code{23} and \code{24} are converted to \code{X} and \code{Y} in the same way
+as \code{\link[=LoadLDData]{LoadLDData()}}. Set \code{ssf.chromosomes = FALSE} for species where
+chromosomes 23 and 24 are autosomes.
 }
 \concept{gwas}

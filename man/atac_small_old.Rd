@@ -6,10 +6,10 @@
 \title{A small example scATAC-seq dataset (old)}
 \format{
 A Seurat object with the following assays
-\describe{
-\item{peaks}{A peak x cell dataset}
-\item{bins}{A 5 kb genome bin x cell dataset}
-\item{RNA}{A gene x cell dataset}
+\itemize{
+\item \code{peaks}: A peak x cell dataset
+\item \code{bins}: A 5 kb genome bin x cell dataset
+\item \code{RNA}: A gene x cell dataset
 }
 }
 \source{

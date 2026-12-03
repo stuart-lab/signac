@@ -4,6 +4,16 @@
 #' @importFrom stringi stri_split_fixed
 AlleleFreq.default <- function(object, variants, ...) {
   variants <- unique(x = variants)
+  if (length(x = variants) == 0) {
+    stop("No variants supplied")
+  }
+  # the code below uses dgCMatrix slots. BPCells only converts to dgCMatrix
+  if (inherits(x = object, what = "IterableMatrix")) {
+    object <- as(object = object, Class = "dgCMatrix")
+  }
+  object <- as(object = object, Class = "dMatrix")
+  object <- as(object = object, Class = "generalMatrix")
+  object <- as(object = object, Class = "CsparseMatrix")
   # Access meta data for the counts
   meta_row_mat <- as.data.frame(
     x = stri_split_fixed(
@@ -24,14 +34,6 @@ AlleleFreq.default <- function(object, variants, ...) {
         stop = nchar(x = variants) - 3
       ),
       levels = levels(x = meta_row_mat$position)
-    ),
-    ref = factor(
-      x = substr(
-        x = variants,
-        start = nchar(x = variants) - 2,
-        stop = nchar(x = variants) - 2
-      ),
-      levels = levels(x = meta_row_mat$letter)
     ),
     alt = factor(
       x = substr(
@@ -64,14 +66,6 @@ AlleleFreq.default <- function(object, variants, ...) {
   }
   fwd_half_idx <- sapply(X = idx_numerator, FUN = `[[`, 1)
   rev_half_idx <- sapply(X = idx_numerator, FUN = `[[`, 2)
-
-  # verify that the object is behaving like we expect
-  if (!isTRUE(x = all.equal(
-    target = meta_row_mat[fwd_half_idx, 2],
-    current = meta_row_mat[rev_half_idx, 2]
-  ))) {
-    stop("Variant count matrix does not have the required structure")
-  }
   numerator_counts <- object[fwd_half_idx, , drop = FALSE] +
     object[rev_half_idx, , drop = FALSE]
   rownames(x = numerator_counts) <- variants
@@ -125,7 +119,7 @@ AlleleFreq.Assay <- function(object, variants, ...) {
 #' @export
 #' @method AlleleFreq StdAssay
 AlleleFreq.StdAssay <- function(object, variants, ...) {
-  mat <- LayerData(object = object, layer = "counts")
+  mat <- GetLayerData(object = object, layer = "counts")
   allele.freq <- AlleleFreq(object = mat, variants = variants, ...)
   allele.assay <- CreateAssayObject(counts = allele.freq)
   return(allele.assay)
@@ -163,6 +157,8 @@ AlleleFreq.Seurat <- function(
 #' @param assay Name of assay to use
 #' @param group.by Grouping variable for cells. If `NULL`, use the cell
 #' identities. Cells with a missing (`NA`) group are excluded.
+#' @param features Features (alleles) to include. If `NULL`, use all features
+#' in the assay.
 #'
 #' @importFrom SeuratObject Idents
 #' @importFrom Matrix rowMeans
@@ -171,10 +167,16 @@ AlleleFreq.Seurat <- function(
 #' @export
 #' @return Returns a list containing two objects of class
 #' [stats::hclust()], one for the cell clustering and one for the
-#' feature (allele) clustering
+#' feature (allele) clustering. With a single clonotype or feature, the
+#' `hclust` object has no merges and only its `labels` and `order` are usable.
 #'
 #' @concept mito
-ClusterClonotypes <- function(object, assay = NULL, group.by = NULL) {
+ClusterClonotypes <- function(
+  object,
+  assay = NULL,
+  group.by = NULL,
+  features = NULL
+) {
   if (!requireNamespace(package = "lsa", quietly = TRUE)) {
     stop("Please install lsa: install.packages('lsa')")
   }
@@ -186,10 +188,19 @@ ClusterClonotypes <- function(object, assay = NULL, group.by = NULL) {
   # find mean allele frequency of each variant in each clonotype
   md <- object[[]]
   assay <- assay %||% DefaultAssay(object = object)
-  mat <- LayerData(object = object, assay = assay, layer = "data")
+  mat <- GetLayerData(object = object[[assay]], layer = "data")
+  if (!is.null(x = features)) {
+    mat <- mat[features, , drop = FALSE]
+  }
+  if (nrow(x = mat) < 2) {
+    stop("At least two features are needed for clustering")
+  }
   clonotypes <- as.character(x = unique(x = object$allele_ident_stash_clon))
   # cells without a group (NA) are not a clonotype
   clonotypes <- clonotypes[!is.na(x = clonotypes)]
+  if (length(x = clonotypes) < 2) {
+    stop("At least two clonotypes are needed for clustering")
+  }
   # drop = FALSE keeps a single-cell clonotype as a one-column matrix, and
   # vapply + matrix guarantees a features x clonotypes matrix
   matty <- vapply(
@@ -209,7 +220,6 @@ ClusterClonotypes <- function(object, assay = NULL, group.by = NULL) {
   )
   object$allele_ident_stash_clon <- NULL
   # cluster
-
   cos_matty <- lsa::cosine(x = matty)
   cos_matty_t <- lsa::cosine(x = t(x = matty))
   # replace NaN with 0
@@ -231,7 +241,10 @@ ClusterClonotypes <- function(object, assay = NULL, group.by = NULL) {
 #'
 #' @param object A Seurat object
 #' @param assay Name of assay to use
-#' @param features Features to include when constructing neighbor graph
+#' @param features Features to use for the neighbor graph and for the
+#' hierarchical clustering of clonotypes and features. The variable features
+#' of the assay are set to these features, in clustered order. If `NULL`, use
+#' all features in the assay.
 #' @param metric Distance metric to use
 #' @param resolution Clustering resolution to use. See
 #' [Seurat::FindClusters()]
@@ -260,10 +273,8 @@ FindClonotypes <- function(
   # get allele matrix
   assay <- assay %||% DefaultAssay(object = object)
   features <- features %||% rownames(x = object[[assay]])
-  mat <- LayerData(
-    object = object, assay = assay, layer = "data"
-  )[features, ]
-  mat <- sqrt(x = t(x = mat))
+  mat <- GetLayerData(object = object[[assay]], layer = "data")
+  mat <- sqrt(x = t(x = mat[features, , drop = FALSE]))
 
   # construct neighbor graph
   graph <- Seurat::FindNeighbors(
@@ -283,7 +294,9 @@ FindClonotypes <- function(
   )
 
   # set levels based on hierarchical clustering
-  hc <- ClusterClonotypes(object = object, assay = assay, group.by = NULL)
+  hc <- ClusterClonotypes(
+    object = object, assay = assay, group.by = NULL, features = features
+  )
   features <- hc$features$labels[hc$features$order]
   VariableFeatures(object = object, assay = assay) <- features
   clonotype.order <- hc$cells$labels[hc$cells$order]
@@ -325,14 +338,23 @@ ReadMGATK <- function(dir, verbose = TRUE) {
   if (!dir.exists(paths = dir)) {
     stop("Directory not found")
   }
-  a.path <- list.files(path = dir, pattern = "*.A.txt.gz", full.names = TRUE)
-  c.path <- list.files(path = dir, pattern = "*.C.txt.gz", full.names = TRUE)
-  t.path <- list.files(path = dir, pattern = "*.T.txt.gz", full.names = TRUE)
-  g.path <- list.files(path = dir, pattern = "*.G.txt.gz", full.names = TRUE)
+  # anchored so that, for example, checksum files are not matched
+  base.paths <- lapply(X = c("A", "C", "T", "G"), FUN = function(x) {
+    list.files(
+      path = dir,
+      pattern = paste0("\\.", x, "\\.txt\\.gz$"),
+      full.names = TRUE
+    )
+  })
+  a.path <- base.paths[[1]]
+  c.path <- base.paths[[2]]
+  t.path <- base.paths[[3]]
+  g.path <- base.paths[[4]]
 
   refallele.path <- list.files(
     path = dir,
-    pattern = "*_refAllele.txt*", # valid mtDNA contigs include chrM and MT
+    # valid mtDNA contigs include chrM and MT
+    pattern = "_refAllele\\.txt(\\.gz)?$",
     full.names = TRUE
   )
 
@@ -468,6 +490,33 @@ IdentifyVariants.default <- function(
   verbose = TRUE,
   ...
 ) {
+  # the code below uses dgCMatrix slots. BPCells only converts to dgCMatrix
+  if (inherits(x = object, what = "IterableMatrix")) {
+    object <- as(object = object, Class = "dgCMatrix")
+  }
+  object <- as(object = object, Class = "dMatrix")
+  object <- as(object = object, Class = "generalMatrix")
+  object <- as(object = object, Class = "CsparseMatrix")
+  if (nrow(x = object) %% 8L != 0L) {
+    stop(
+      "Input matrix must have a row count divisible by 8 ",
+      "(4 bases x 2 strands stacked by position)."
+    )
+  }
+  n.pos <- nrow(x = object) / 8L
+  if (!all(c("pos", "ref") %in% colnames(x = refallele))) {
+    stop("refallele must contain 'pos' and 'ref' columns")
+  }
+  if (
+    nrow(x = refallele) != n.pos ||
+      !isTRUE(x = all(refallele$pos == seq_len(length.out = n.pos)))
+  ) {
+    stop(
+      "refallele must contain one row for each of the ", n.pos,
+      " genome positions in the count matrix, ordered by position (1 to ",
+      n.pos, ")"
+    )
+  }
   coverages <- ComputeTotalCoverage(object = object, verbose = verbose)
   a.df <- ProcessLetter(
     object = object,
@@ -533,7 +582,7 @@ IdentifyVariants.StdAssay <- function(
   refallele,
   ...
 ) {
-  counts <- LayerData(object = object, layer = "counts")
+  counts <- GetLayerData(object = object, layer = "counts")
   df <- IdentifyVariants(object = counts, refallele = refallele, ...)
   return(df)
 }
@@ -574,13 +623,19 @@ IdentifyVariants.Seurat <- function(
 #
 # @return Returns a list of two sparse matrices
 SparseMatrixFromBaseCounts <- function(basecounts, cells, dna.base, maxpos) {
-  # Vector addition guarantee correct dimension
+  basecounts <- basecounts[basecounts$cellbarcode %in% names(x = cells), ,
+    drop = FALSE
+  ]
+  # set dims so that cells or positions without counts are kept
+  dims <- c(maxpos, length(x = cells))
+  dimnames <- list(NULL, names(x = cells))
   fwd.mat <- sparseMatrix(
-    i = c(basecounts$pos, maxpos),
-    j = c(cells[basecounts$cellbarcode], 1),
-    x = c(basecounts$plus, 0)
+    i = basecounts$pos,
+    j = unname(obj = cells[basecounts$cellbarcode]),
+    x = basecounts$plus,
+    dims = dims,
+    dimnames = dimnames
   )
-  colnames(x = fwd.mat) <- names(x = cells)
   rownames(x = fwd.mat) <- paste(
     dna.base,
     seq_len(length.out = nrow(fwd.mat)),
@@ -588,11 +643,12 @@ SparseMatrixFromBaseCounts <- function(basecounts, cells, dna.base, maxpos) {
     sep = "-"
   )
   rev.mat <- sparseMatrix(
-    i = c(basecounts$pos, maxpos),
-    j = c(cells[basecounts$cellbarcode], 1),
-    x = c(basecounts$minus, 0)
+    i = basecounts$pos,
+    j = unname(obj = cells[basecounts$cellbarcode]),
+    x = basecounts$minus,
+    dims = dims,
+    dimnames = dimnames
   )
-  colnames(x = rev.mat) <- names(x = cells)
   rownames(x = rev.mat) <- paste(
     dna.base,
     seq_len(length.out = nrow(rev.mat)),
@@ -608,10 +664,8 @@ SparseMatrixFromBaseCounts <- function(basecounts, cells, dna.base, maxpos) {
 # find the total coverage at each mitochondrial base
 # for each cell
 #
-# Assumes that the matrix is stacked by row, such that
-# the first n rows correspond to the mitochondrial base
-# positions in order, for the first base and first strand,
-# followed by n:2n rows for the next base, etc.
+# Rows are looked up by name ("<base>-<position>-<strand>"), so the result
+# does not depend on the row order of the matrix.
 #
 # @param object A matrix containing coverages for each
 # base and each strand
@@ -621,16 +675,13 @@ ComputeTotalCoverage <- function(object, verbose = TRUE) {
   if (verbose) {
     message("Computing total coverage per base")
   }
-  if (nrow(x = object) %% 8L != 0L) {
-    stop(
-      "Input matrix must have a row count divisible by 8 ",
-      "(4 bases x 2 strands stacked by position)."
-    )
-  }
-  rowstep <- as.integer(x = nrow(x = object) / 8L)
   mat.list <- list()
-  for (i in seq_len(length.out = 8)) {
-    mat.list[[i]] <- object[(rowstep * (i - 1) + 1):(rowstep * i), ]
+  for (letter in c("A", "C", "T", "G")) {
+    for (strand in c("fwd", "rev")) {
+      mat.list[[length(x = mat.list) + 1]] <- GetMutationMatrix(
+        object = object, letter = letter, strand = strand
+      )
+    }
   }
   coverage <- Reduce(f = `+`, x = mat.list)
   coverage <- as.matrix(x = coverage)
@@ -639,7 +690,7 @@ ComputeTotalCoverage <- function(object, verbose = TRUE) {
 }
 
 globalVariables(
-  names = c("forward", "reverse", ".", "variant"), package = "Signac"
+  names = c("forward", "reverse", "variant"), package = "Signac"
 )
 # Process mutation for one DNA base
 #
@@ -652,7 +703,7 @@ globalVariables(
 # @param coverage Total coverage for all bases and strands
 # @param verbose Display messages
 #' @importFrom Matrix summary rowMeans rowSums
-#' @importFrom data.table data.table as.data.table
+#' @importFrom data.table as.data.table
 ProcessLetter <- function(
   object,
   letter,
@@ -666,7 +717,8 @@ ProcessLetter <- function(
     message("Processing ", letter)
   }
   boo <- ref_alleles$ref != letter & ref_alleles$ref != "N"
-  cov <- coverage[boo, ]
+  # drop = FALSE keeps one-variant and one-cell inputs 2-dimensional
+  cov <- coverage[boo, , drop = FALSE]
 
   variant_name <- paste0(
     as.character(ref_alleles$pos),
@@ -688,13 +740,13 @@ ProcessLetter <- function(
     object = object,
     letter = letter,
     strand = "fwd"
-  )[boo, ]
+  )[boo, , drop = FALSE]
 
   rev.counts <- GetMutationMatrix(
     object = object,
     letter = letter,
     strand = "rev"
-  )[boo, ]
+  )[boo, , drop = FALSE]
 
   # convert to row, column, value
   fwd.ijx <- summary(fwd.counts)
@@ -702,9 +754,8 @@ ProcessLetter <- function(
 
   # get bulk coverage stats
   bulk <- (rowSums(fwd.counts + rev.counts) / rowSums(cov))
-  # replace NA or NaN with 0
+  # replace NA (including NaN) with 0
   bulk[is.na(bulk)] <- 0
-  bulk[is.nan(bulk)] <- 0
 
   # find correlation between strands for cells with >0 counts on either strand
   # group by variant (row) and find correlation between strand depth.
@@ -725,13 +776,16 @@ ProcessLetter <- function(
   both.strand$i <- variant_name[both.strand$i]
   colnames(both.strand) <- c("variant", "cell_idx", "forward", "reverse")
 
-  cor_dt <- suppressWarnings(expr = both.strand[, list(cor = cor(
-    x = forward, y = reverse, method = "pearson", use = "pairwise.complete"
-  )), by = list(variant)])
-
-  # Put in vector for convenience
-  cor_vec_val <- cor_dt$cor
-  names(cor_vec_val) <- as.character(cor_dt$variant)
+  # data.table evaluates j even with no rows, and cor() fails on empty input
+  cor_vec_val <- numeric(length = 0)
+  if (nrow(x = both.strand) > 0) {
+    cor_dt <- suppressWarnings(expr = both.strand[, list(cor = cor(
+      x = forward, y = reverse, method = "pearson", use = "pairwise.complete"
+    )), by = list(variant)])
+    # Put in vector for convenience
+    cor_vec_val <- cor_dt$cor
+    names(cor_vec_val) <- as.character(cor_dt$variant)
+  }
 
   # Compute the single-cell data
   mat <- (fwd.counts + rev.counts) / cov
@@ -802,13 +856,22 @@ GetMutationMatrix <- function(object, letter, strand) {
     strand,
     sep = "-"
   )
-  return(object[keep.rows, ])
+  missing.rows <- setdiff(x = keep.rows, y = rownames(x = object))
+  if (length(x = missing.rows) > 0) {
+    stop(
+      "Count matrix is missing ", length(x = missing.rows), " rows, ",
+      "for example: ", paste(head(x = missing.rows, n = 3), collapse = ", "),
+      ". Row names should be <base>-<position>-<strand>, as returned by ",
+      "ReadMGATK()"
+    )
+  }
+  return(object[keep.rows, , drop = FALSE])
 }
 
 #' Read MQuad output
 #'
 #' Read output files from MQuad
-#' (\url{https://github.com/single-cell-genetics/MQuad}).
+#' (<https://github.com/single-cell-genetics/MQuad>).
 #'
 #' @param dir Path to directory containing MQuad output files
 #' @param cb Path to file containing cell barcodes used to

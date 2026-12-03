@@ -239,6 +239,11 @@ skip_if_no_fragtk <- function() {
   }
 }
 
+# values of `fragtk` to test: the R backend, and fragtk when installed
+fragtk_backends <- function() {
+  if (nchar(x = Sys.which("fragtk")) > 0) c(FALSE, TRUE) else FALSE
+}
+
 test_that("fragtk backend handles features that start before position 1", {
   skip_if_no_fragtk()
   fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
@@ -414,6 +419,68 @@ test_that("fragtk and R backends drop the same features", {
   )
 })
 
+test_that("insertions are at base value + 1 for both fragment ends", {
+  # region chr1:1001-1100 is the 0-based interval [1000, 1100); fragment
+  # start and end values both mark an insertion at base value + 1
+  frags <- data.frame(
+    chr = "chr1",
+    start = c(900, 1050, 1099, 999, 1010),
+    end = c(1000, 1100, 1200, 1050, 1090),
+    cell = paste0("cell", 1:5),
+    count = 1
+  )
+  # cell1: ends on the base before the region; end insertion on its first base
+  # cell2: end insertion on the base after the region; start inside
+  # cell3: start insertion on the last base of the region
+  # cell4: start insertion on the base before the region; end inside
+  # cell5: both insertions inside
+  tsv <- withr::local_tempfile(fileext = ".tsv")
+  write.table(
+    x = frags[order(frags$start), ], file = tsv, sep = "\t", quote = FALSE,
+    row.names = FALSE, col.names = FALSE
+  )
+  gz <- withr::local_tempfile(fileext = ".tsv.gz")
+  Rsamtools::bgzip(file = tsv, dest = gz, overwrite = TRUE)
+  invisible(x = Rsamtools::indexTabix(file = gz, format = "bed"))
+  withr::defer(unlink(x = paste0(gz, ".tbi")))
+  region <- GRanges(
+    seqnames = "chr1", ranges = IRanges(start = 1001, end = 1100)
+  )
+  cells <- frags$cell
+  expected <- list(
+    "FALSE" = c(cell1 = 1, cell2 = 1, cell3 = 1, cell4 = 1, cell5 = 2),
+    "TRUE" = c(cell1 = 1, cell2 = 1, cell3 = 1, cell4 = 1, cell5 = 1)
+  )
+  for (pic in c(FALSE, TRUE)) {
+    for (fragtk in fragtk_backends()) {
+      mat <- FeatureMatrix(
+        object = gz, features = region, cells = cells, pic = pic,
+        fragtk = fragtk, verbose = FALSE
+      )
+      expect_equal(
+        object = as.numeric(x = mat[1, cells]),
+        expected = unname(obj = expected[[as.character(x = pic)]]),
+        info = paste0("pic = ", pic, ", fragtk = ", fragtk)
+      )
+    }
+  }
+  # the cut matrix used for coverage and footprinting places the same
+  # insertions
+  cellmap <- setNames(object = cells, nm = cells)
+  cm <- Signac:::SingleFileCutMatrix(
+    cellmap = cellmap, seqmap = NULL, region = region,
+    tabix.file = Rsamtools::TabixFile(file = gz), cells = cells
+  )
+  expect_equal(
+    object = as.numeric(x = Matrix::rowSums(x = cm)[cells]),
+    expected = unname(obj = expected[["FALSE"]])
+  )
+  # columns are bases 1001-1100: cell1's end insertion is on base 1001 and
+  # cell3's start insertion on base 1100
+  expect_equal(object = as.numeric(x = cm["cell1", 1]), expected = 1)
+  expect_equal(object = as.numeric(x = cm["cell3", 100]), expected = 1)
+})
+
 test_that("FeatureMatrix errors when none of the requested cells match", {
   fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
   frags <- CreateFragmentObject(
@@ -573,4 +640,164 @@ test_that("FeatureMatrix on a file path allows real cells with no counts", {
     expect_equal(sum(mat), 0)
     expect_equal(ncol(mat), length(cells))
   }
+})
+
+quant_test_annotation <- function() {
+  GRanges(
+    "chr1",
+    IRanges(start = c(10000, 30000, 50000), end = c(20000, 40000, 60000)),
+    strand = "+",
+    tx_id = c("t1", "t2", "t3"),
+    gene_id = c("g1", "g2", "g3"),
+    gene_name = c("A", "B", "C"),
+    gene_biotype = "protein_coding",
+    type = "exon"
+  )
+}
+
+test_that("GeneActivity handles a factor gene_name column", {
+  annotation <- quant_test_annotation()
+  annotation$gene_name <- factor(x = c("A", NA, "C"))
+  obj <- quant_test_obj(annotation = annotation)
+  ga <- GeneActivity(object = obj, fragtk = FALSE, verbose = FALSE)
+  # NA names are replaced by the gene ID, others keep their name
+  expect_equal(rownames(x = ga), c("A", "g2", "C"))
+})
+
+test_that("GeneActivity does not rename genes after names in other biotypes", {
+  # a pseudogene sharing a name with a protein-coding gene, listed first
+  pseudo <- GRanges(
+    "chr1", IRanges(start = 70000, end = 71000),
+    strand = "+", tx_id = "t0", gene_id = "g0", gene_name = "A",
+    gene_biotype = "pseudogene", type = "exon"
+  )
+  obj <- quant_test_obj(annotation = c(pseudo, quant_test_annotation()))
+  ga <- GeneActivity(object = obj, fragtk = FALSE, verbose = FALSE)
+  expect_equal(rownames(x = ga), c("A", "B", "C"))
+  ga <- GeneActivity(
+    object = obj, features = "A", fragtk = FALSE, verbose = FALSE
+  )
+  expect_equal(rownames(x = ga), "A")
+})
+
+test_that("GeneActivity names genes with identical coordinates", {
+  annotation <- quant_test_annotation()
+  IRanges::ranges(x = annotation)[2] <- IRanges::ranges(x = annotation)[1]
+  obj <- quant_test_obj(annotation = annotation)
+  for (ft in fragtk_backends()) {
+    ga <- GeneActivity(object = obj, fragtk = ft, verbose = FALSE)
+    expect_equal(rownames(x = ga), c("A", "B", "C"))
+    expect_equal(ga["A", ], ga["B", ])
+  }
+})
+
+test_that("GeneActivity removes its intermediate BPCells directory on error", {
+  skip_if_not_installed("BPCells")
+  obj <- quant_test_obj(annotation = quant_test_annotation())
+  before <- list.files(tempdir(), pattern = "^signac_geneactivity_")
+  orig <- AsBPCells
+  # fail when persisting the final matrix, after the intermediate is written
+  local_mocked_bindings(
+    AsBPCells = function(mat, bpcells, bpcells.dir) {
+      if (!isTRUE(x = bpcells) ||
+        grepl(pattern = "^signac_geneactivity_", x = basename(bpcells.dir))) {
+        return(orig(mat = mat, bpcells = bpcells, bpcells.dir = bpcells.dir))
+      }
+      stop("simulated failure")
+    }
+  )
+  expect_error(
+    GeneActivity(
+      object = obj, fragtk = FALSE, bpcells = TRUE,
+      bpcells.dir = tempfile(), verbose = FALSE
+    ),
+    regexp = "simulated failure"
+  )
+  after <- list.files(tempdir(), pattern = "^signac_geneactivity_")
+  expect_equal(setdiff(x = after, y = before), character(0))
+})
+
+test_that("fragtk with bpcells = TRUE errors when no requested cell matches", {
+  skip_if_no_fragtk()
+  skip_if_not_installed("BPCells")
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  expect_error(
+    FeatureMatrix(
+      object = fpath, features = granges(x = atac_small)[1:10],
+      cells = paste0("BAD", 1:5), fragtk = TRUE, bpcells = TRUE,
+      bpcells.dir = tempfile(), verbose = FALSE
+    ),
+    regexp = "None of the requested cells were found"
+  )
+})
+
+test_that("a single fragment file streams fragtk output to BPCells", {
+  skip_if_no_fragtk()
+  skip_if_not_installed("BPCells")
+  obj <- quant_test_obj()
+  features <- granges(x = atac_small)
+  baseline <- FeatureMatrix(
+    object = obj, features = features, fragtk = TRUE, verbose = FALSE
+  )
+  orig <- AsBPCells
+  seen <- character(0)
+  local_mocked_bindings(
+    AsBPCells = function(mat, bpcells, bpcells.dir) {
+      if (isTRUE(x = bpcells)) {
+        seen <<- c(seen, class(x = mat)[[1]])
+      }
+      orig(mat = mat, bpcells = bpcells, bpcells.dir = bpcells.dir)
+    }
+  )
+  bp <- FeatureMatrix(
+    object = obj, features = features, fragtk = TRUE, bpcells = TRUE,
+    bpcells.dir = tempfile(), verbose = FALSE
+  )
+  expect_s4_class(bp, "IterableMatrix")
+  # the matrix is never materialized as an in-memory sparse matrix
+  expect_false(any(seen == "dgCMatrix"))
+  expect_equal(
+    as.matrix(x = as(object = bp, Class = "dgCMatrix")),
+    as.matrix(x = baseline)
+  )
+})
+
+test_that("RunFragtk reports fragtk errors and removes temp files", {
+  skip_if_no_fragtk()
+  outdir <- tempfile(pattern = "signac_runfragtk_test_")
+  dir.create(path = outdir)
+  on.exit(expr = unlink(x = outdir, recursive = TRUE), add = TRUE)
+  expect_error(
+    suppressWarnings(RunFragtk(
+      fragments = file.path(outdir, "missing.tsv.gz"),
+      features = granges(x = atac_small)[1:2],
+      cells = colnames(x = atac_small),
+      outdir = outdir,
+      verbose = FALSE
+    )),
+    regexp = "non-zero exit code.*\n"
+  )
+  expect_equal(list.files(path = outdir), character(0))
+})
+
+test_that("FeatureMatrix removes the fragtk intermediate directory on error", {
+  skip_if_no_fragtk()
+  skip_if_not_installed("BPCells")
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  before <- list.files(tempdir(), pattern = "^signac_fragtk_")
+  local_mocked_bindings(
+    AsBPCells = function(mat, bpcells, bpcells.dir) {
+      stop("simulated failure")
+    }
+  )
+  expect_error(
+    FeatureMatrix(
+      object = fpath, features = granges(x = atac_small),
+      cells = colnames(x = atac_small), fragtk = TRUE, bpcells = TRUE,
+      bpcells.dir = tempfile(), verbose = FALSE
+    ),
+    regexp = "simulated failure"
+  )
+  after <- list.files(tempdir(), pattern = "^signac_fragtk_")
+  expect_equal(setdiff(x = after, y = before), character(0))
 })

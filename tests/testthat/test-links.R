@@ -90,6 +90,99 @@ test_that("ConnectionsToLinks with all NA coaccess returns empty", {
   expect_equal(length(gi), 0)
 })
 
+test_that("ConnectionsToLinks parses colon, dash and underscore peak names", {
+  expected <- GRanges(
+    seqnames = c("chr1", "chr2"),
+    ranges = IRanges::IRanges(start = c(100, 1000), end = c(200, 2000))
+  )
+  expected2 <- GRanges(
+    seqnames = c("chr1", "chr2"),
+    ranges = IRanges::IRanges(start = c(500, 3000), end = c(600, 4000))
+  )
+  for (fmt in c("%s:%d-%d", "%s-%d-%d", "%s_%d_%d")) {
+    conns <- data.frame(
+      Peak1 = sprintf(fmt, c("chr1", "chr2"), c(100, 1000), c(200, 2000)),
+      Peak2 = sprintf(fmt, c("chr1", "chr2"), c(500, 3000), c(600, 4000)),
+      coaccess = c(0.4, 0.6)
+    )
+    gi <- ConnectionsToLinks(conns = conns, threshold = 0)
+    expect_equal(
+      granges(InteractionSet::anchors(gi, type = "first")), expected,
+      ignore_attr = TRUE, info = fmt
+    )
+    expect_equal(
+      granges(InteractionSet::anchors(gi, type = "second")), expected2,
+      ignore_attr = TRUE, info = fmt
+    )
+    expect_equal(gi$score, c(0.4, 0.6))
+  }
+})
+
+test_that("ConnectionsToLinks keeps contig names containing separators", {
+  conns <- data.frame(
+    Peak1 = c("chr1_KI270706v1_random_100_200", "HLA-A*01:01-10-20"),
+    Peak2 = c("chr1_KI270706v1_random_300_400", "HLA-A*01:01-30-40"),
+    coaccess = c(0.5, 0.5)
+  )
+  gi <- ConnectionsToLinks(conns = conns, threshold = 0)
+  first <- InteractionSet::anchors(gi, type = "first")
+  second <- InteractionSet::anchors(gi, type = "second")
+  expect_equal(
+    as.character(seqnames(first)),
+    c("chr1_KI270706v1_random", "HLA-A*01:01")
+  )
+  expect_equal(start(first), c(100, 10))
+  expect_equal(end(first), c(200, 20))
+  expect_equal(start(second), c(300, 30))
+  expect_equal(end(second), c(400, 40))
+})
+
+test_that("ConnectionsToLinks keeps the order of mixed peak name formats", {
+  conns <- data.frame(
+    Peak1 = c("chr2_5_6", "chr1:1-2", "chr3-7-8", "chr1:3-4"),
+    Peak2 = c("chr2:10-20", "chr1_30_40", "chr3:50-60", "chr1-70-80"),
+    coaccess = 0.5
+  )
+  gi <- ConnectionsToLinks(conns = conns, threshold = 0)
+  expect_equal(
+    object = as.character(x = seqnames(x = anchors(x = gi, type = "first"))),
+    expected = c("chr2", "chr1", "chr3", "chr1")
+  )
+  expect_equal(
+    object = start(x = anchors(x = gi, type = "first")),
+    expected = c(5, 1, 7, 3)
+  )
+  expect_equal(
+    object = start(x = anchors(x = gi, type = "second")),
+    expected = c(10, 30, 50, 70)
+  )
+})
+
+test_that("ConnectionsToLinks validates input", {
+  conns <- data.frame(
+    Peak1 = "chr1_100_200", Peak2 = "chr1_300_400", score = 0.5
+  )
+  expect_error(
+    ConnectionsToLinks(conns = conns),
+    "missing required column\\(s\\): coaccess"
+  )
+  conns <- data.frame(
+    Peak1 = "chr1_100_200", Peak2 = "chr1_300_400", coaccess = 0.5
+  )
+  expect_error(
+    ConnectionsToLinks(
+      conns = conns,
+      ccans = data.frame(peak = "chr1_100_200", ccan = 1)
+    ),
+    "ccans is missing required column"
+  )
+  conns$Peak2 <- "chr1"
+  expect_error(
+    ConnectionsToLinks(conns = conns),
+    "Could not parse peak coordinates: chr1"
+  )
+})
+
 # GetLinkedPeaks / GetLinkedGenes ----------------------------------------------
 
 test_that("GetLinkedPeaks errors when no key", {
@@ -124,8 +217,7 @@ test_that("GetLinkedPeaks works on assay with links present", {
   )
   gi$score <- c(0.6, 0.8)
   gi$anchor2.gene_name <- c("geneA", "geneB")
-  # no `peak` metadata column: this is the shape LinkPeaks actually stores, and
-  # the peak is recovered from the first anchor
+  # no `peak` metadata column: the peak is recovered from the first anchor
   obj <- atac_small
   Links(obj) <- list(linkpeaks = gi)
   pks <- GetLinkedPeaks(object = obj, features = "geneA", key = "linkpeaks")
@@ -147,26 +239,6 @@ test_that("GetLinkedPeaks with min.abs.score filter", {
   expect_equal(res, "chr1:200-250")
 })
 
-test_that("GetLinkedPeaks reads peaks from links built by LinksToGInteractions", {
-  linkmat <- Matrix::sparseMatrix(
-    i = c(1, 2), j = c(1, 2), x = c(0.6, 0.8), dims = c(2, 2),
-    dimnames = list(c("geneA", "geneB"), c("chr1:100-150", "chr1:200-250"))
-  )
-  gene.coords <- GRanges(
-    "chr1", IRanges(c(500, 600), c(550, 650)), gene_name = c("geneA", "geneB")
-  )
-  gi <- Signac:::LinksToGInteractions(
-    linkmat = linkmat, gene.coords = gene.coords
-  )
-  expect_null(gi$peak)
-
-  obj <- atac_small
-  Links(obj) <- list(linkpeaks = gi)
-  pks <- GetLinkedPeaks(object = obj, features = "geneA", key = "linkpeaks")
-  expect_equal(pks, "chr1:100-150")
-  expect_false(is.null(x = pks))
-})
-
 test_that("GetLinkedGenes works on assay with links present", {
   gi <- InteractionSet::GInteractions(
     GRanges("chr1", IRanges(c(100, 200), c(150, 250))),
@@ -182,7 +254,43 @@ test_that("GetLinkedGenes works on assay with links present", {
   expect_equal(genes, "geneA")
 })
 
-test_that("GetLinkedPeaks/Genes Assay5 method errors", {
+test_that("GetLinkedPeaks/Genes skip links with a missing score", {
+  gi <- InteractionSet::GInteractions(
+    GRanges("chr1", IRanges(c(100, 200), c(150, 250))),
+    GRanges("chr1", IRanges(c(500, 600), c(550, 650)))
+  )
+  gi$score <- c(NA, 0.8)
+  gi$gene <- c("geneA", "geneA")
+  obj <- atac_small
+  Links(obj) <- list(linkpeaks = gi)
+  pks <- GetLinkedPeaks(object = obj, features = "geneA", key = "linkpeaks")
+  expect_equal(pks, "chr1:200-250")
+  genes <- GetLinkedGenes(
+    object = obj, features = c("chr1:100-150", "chr1:200-250"),
+    key = "linkpeaks"
+  )
+  expect_equal(genes, "geneA")
+})
+
+test_that("GetLinkedPeaks/Genes use the peak metadata column when present", {
+  gi <- InteractionSet::GInteractions(
+    GRanges("chr1", IRanges(c(100, 200), c(150, 250))),
+    GRanges("chr1", IRanges(c(500, 600), c(550, 650)))
+  )
+  gi$score <- c(0.6, 0.8)
+  gi$gene <- c("geneA", "geneB")
+  gi$peak <- c("chr1-100-150", "chr1-200-250")
+  obj <- atac_small
+  Links(obj) <- list(linkpeaks = gi)
+  pks <- GetLinkedPeaks(object = obj, features = "geneA", key = "linkpeaks")
+  expect_equal(pks, "chr1-100-150")
+  genes <- GetLinkedGenes(
+    object = obj, features = "chr1-200-250", key = "linkpeaks"
+  )
+  expect_equal(genes, "geneB")
+})
+
+test_that("GetLinkedPeaks/Genes StdAssay method errors", {
   a <- SeuratObject::CreateAssay5Object(
     counts = as(matrix(0, 2, 2), "CsparseMatrix")
   )
@@ -255,13 +363,13 @@ test_that("LinkPeaks errors when expression layer missing", {
       object = atac_small, peak.assay = "peaks", expression.assay = "RNA",
       expression.layer = "wronglayer", verbose = FALSE
     ),
-    regexp = "expression layer not found"
+    regexp = "Requested layer not found: wronglayer"
   )
 })
 
 test_that("LinkPeaks errors with peak.layer not found", {
   # 'count' column must be populated so LinkPeaks skips FindTopFeatures and
-  # reaches the explicit peak.layer-not-found check.
+  # reaches the layer check.
   obj <- atac_small
   md <- obj[["peaks"]][[]]
   md$count <- runif(nrow(obj[["peaks"]]), 5, 100)
@@ -271,7 +379,7 @@ test_that("LinkPeaks errors with peak.layer not found", {
       object = obj, peak.assay = "peaks", expression.assay = "RNA",
       peak.layer = "noexist", verbose = FALSE
     ),
-    regexp = "peak layer not found"
+    regexp = "Requested layer not found: noexist"
   )
 })
 
@@ -572,6 +680,56 @@ test_that("FindCandidateLinks respects min.distance", {
   expect_true(all(filtered$candidate.links$tss_distance >= 10000))
 })
 
+test_that("FindCandidateLinks keeps a pair at exactly min.distance", {
+  # minus-strand gene, so the TSS is at 10500 and the peak ends 1000 bp away
+  obj <- MakeLinkObject(
+    annotation = MakeExonAnnotation(
+      seqnames = "chr1", start = 10000, end = 10500, strand = "-",
+      tx_id = "ENST1", gene_id = "ENSG1", gene_name = "geneA"
+    ),
+    peaks = c("chr1:9000-9500", "chr2:10000-10500", "chr2:20000-20500"),
+    genes = "geneA"
+  )
+  cand <- Signac:::FindCandidateLinks(
+    object = obj, peak.assay = "peaks", expression.assay = "RNA",
+    min.cells = 0, distance = 5000, min.distance = 1000, verbose = FALSE
+  )
+  expect_equal(cand$candidate.links$tss_distance, 1000)
+  expect_error(
+    Signac:::FindCandidateLinks(
+      object = obj, peak.assay = "peaks", expression.assay = "RNA",
+      min.cells = 0, distance = 5000, min.distance = 1001, verbose = FALSE
+    ),
+    regexp = "No candidate links remain"
+  )
+})
+
+test_that("FindCandidateLinks ignores the strand of peak ranges", {
+  annot <- MakeExonAnnotation(
+    seqnames = "chr1", start = 10000, end = 10500, strand = "-",
+    tx_id = "ENST1", gene_id = "ENSG1", gene_name = "geneA"
+  )
+  obj <- MakeLinkObject(
+    annotation = annot,
+    peaks = c("chr1:9000-9500", "chr2:10000-10500", "chr2:20000-20500"),
+    genes = "geneA"
+  )
+  peak.ranges <- granges(obj[["peaks"]])
+  strand(peak.ranges) <- "+"
+  obj[["peaks"]] <- suppressWarnings(CreateGRangesAssay(
+    counts = LayerData(obj[["peaks"]], layer = "counts"),
+    ranges = peak.ranges,
+    annotation = annot
+  ))
+  expect_equal(as.character(strand(granges(obj[["peaks"]])))[[1]], "+")
+  cand <- Signac:::FindCandidateLinks(
+    object = obj, peak.assay = "peaks", expression.assay = "RNA",
+    min.cells = 0, distance = 5000, verbose = FALSE
+  )
+  expect_equal(cand$candidate.links$peak, "chr1:9000-9500")
+  expect_equal(cand$candidate.links$tss_distance, 1000)
+})
+
 test_that("LinkPeaks stores links with the expected metadata", {
   obj <- MakeLinkTestObject()
   obj <- LinkPeaks(
@@ -651,6 +809,30 @@ test_that("LinkPeaks computes z-scores when zscore = TRUE", {
   expect_true(all(lnk$pvalue < 0.9))
 })
 
+test_that("LinkPeaks z-scores ignore a zero-variance background peak", {
+  obj <- MakeLinkTestObject()
+  set.seed(seed = 1)
+  md <- obj[["peaks"]][[]]
+  md$GC.percent <- runif(n = nrow(x = md), min = 30, max = 60)
+  md$sequence.length <- seq_len(length.out = nrow(x = md)) + 500
+  obj[["peaks"]][[]] <- md
+  cnt <- LayerData(obj[["peaks"]], layer = "counts")
+  # a constant background peak has an undefined correlation
+  cnt["chr2:10000-10500", ] <- 5
+  LayerData(obj[["peaks"]], layer = "counts") <- cnt
+  set.seed(seed = 1)
+  obj <- LinkPeaks(
+    object = obj, peak.assay = "peaks", expression.assay = "RNA",
+    genes.use = "gene1", min.cells = 0, zscore = TRUE, n_sample = 10,
+    pvalue_cutoff = 1.01, verbose = FALSE
+  )
+  lnk <- Links(object = obj[["peaks"]])[["linkpeaks"]]
+  expect_gt(length(lnk), 0)
+  expect_true(all(is.finite(lnk$zscore)))
+  expect_true(all(lnk$zscore != 0))
+  expect_true(any(lnk$pvalue < 0.05))
+})
+
 test_that("LinkPeaks handles zero-variance peaks and genes", {
   obj <- MakeLinkTestObject()
   cnt <- SeuratObject::LayerData(obj[["peaks"]], layer = "counts")
@@ -701,20 +883,43 @@ test_that("GetLinkedPeaks/Genes work on LinkPeaks output", {
   expect_true("gene1" %in% gns)
 })
 
-# LinksToGInteractions ---------------------------------------------------------
-
-test_that("LinksToGInteractions converts link matrix", {
-  gene.coords <- GRanges(
-    "chr1", IRanges(c(1000, 5000), c(2000, 6000)),
-    gene_name = c("g1", "g2")
+test_that("LinkPeaks gives the same links for split layers", {
+  obj <- MakeLinkTestObject()
+  split.obj <- obj
+  # split the assays differently so the cell order differs between them
+  split.obj[["peaks"]] <- suppressMessages(split(
+    x = obj[["peaks"]], f = rep(x = c("a", "b"), length.out = ncol(x = obj))
+  ))
+  split.obj[["RNA"]] <- suppressMessages(split(
+    x = obj[["RNA"]], f = rep(x = c("a", "b", "c"), length.out = ncol(x = obj))
+  ))
+  expect_length(
+    object = Layers(object = split.obj[["RNA"]], search = "data"), n = 3
   )
-  linkmat <- sparseMatrix(
-    i = c(1, 2), j = c(1, 2), x = c(0.5, 0.8),
-    dimnames = list(c("g1", "g2"), c("chr1:1500-1600", "chr1:5500-5600"))
-  )
-  gi <- Signac:::LinksToGInteractions(
-    linkmat = linkmat, gene.coords = gene.coords
-  )
-  expect_s4_class(gi, "GInteractions")
-  expect_equal(gi$score, c(0.5, 0.8))
+  LinksTable <- function(object) {
+    lnk <- Links(object = object[["peaks"]])[["linkpeaks"]]
+    df <- as.data.frame(x = S4Vectors::mcols(x = lnk))
+    df <- df[order(df$peak, df$gene), ]
+    rownames(x = df) <- NULL
+    return(df)
+  }
+  for (method in c("pearson", "spearman")) {
+    links.split <- LinkPeaks(
+      object = split.obj, peak.assay = "peaks", expression.assay = "RNA",
+      method = method, min.cells = 0, cor.cutoff = 0, pvalue_cutoff = 1,
+      verbose = FALSE
+    )
+    links.joined <- LinkPeaks(
+      object = obj, peak.assay = "peaks", expression.assay = "RNA",
+      method = method, min.cells = 0, cor.cutoff = 0, pvalue_cutoff = 1,
+      verbose = FALSE
+    )
+    expect_gt(
+      object = nrow(x = LinksTable(object = links.joined)), expected = 0
+    )
+    expect_equal(
+      object = LinksTable(object = links.split),
+      expected = LinksTable(object = links.joined)
+    )
+  }
 })

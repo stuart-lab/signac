@@ -4,8 +4,8 @@
 // FragmentReader owns the gzFile handle (closed by the destructor on every
 // path, including Rcpp::stop() and Rcpp::checkUserInterrupt() unwinding),
 // skips leading '#' header lines of any length and blank lines, reports zlib
-// errors such as truncated input, and tracks the physical line number so that
-// format errors can name the offending line.
+// errors such as truncated input and lines containing NUL bytes, and tracks
+// the physical line number so that format errors can name the offending line.
 
 #ifndef SIGNAC_FRAGMENT_UTILS_H
 #define SIGNAC_FRAGMENT_UTILS_H
@@ -14,9 +14,11 @@
 #include <zlib.h>
 #include <cerrno>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <ostream>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -32,14 +34,41 @@ template <typename... Args>
   Rcpp::stop(msg.str());
 }
 
+// 2^53, the largest count that an R numeric holds exactly
+constexpr uint64_t kMaxExactCount = 9007199254740992ULL;
+
+// Convert a count passed from R as a double (so that negative and NA values
+// are caught rather than wrapped) to size_t. With `inf_is_zero`, Inf means 0.
+inline size_t as_count(double value, const char* name,
+                       bool inf_is_zero = false) {
+  if (inf_is_zero && value > 0 && std::isinf(value)) {
+    return 0;
+  }
+  if (!std::isfinite(value) || value < 0 || value != std::floor(value) ||
+      value > static_cast<double>(kMaxExactCount)) {
+    std::ostringstream shown;
+    if (std::isnan(value)) {
+      shown << "NA";
+    } else {
+      shown << value;
+    }
+    fail(name, " must be a non-negative whole number, got ", shown.str());
+  }
+  return static_cast<size_t>(value);
+}
+
 class FragmentReader {
 public:
-  FragmentReader(const std::string& path, int buffer_length)
-    : path_(path), fh_(NULL), line_number_(0), in_header_(true) {
+  // `adjustable_buffer`: whether the user can set the buffer size, so the
+  // line length error can suggest increasing it
+  FragmentReader(const std::string& path, int buffer_length,
+                 bool adjustable_buffer = true)
+    : path_(path), fh_(NULL), line_number_(0), in_header_(true),
+      adjustable_buffer_(adjustable_buffer), dirty_(0) {
     if (buffer_length < 2) {
       fail("buffer_length must be at least 2, got ", buffer_length);
     }
-    buffer_.resize(static_cast<size_t>(buffer_length));
+    buffer_.assign(static_cast<size_t>(buffer_length), char(kFill));
     errno = 0;
     fh_ = gzopen(path.c_str(), "rb");
     if (fh_ == NULL) {
@@ -86,6 +115,13 @@ private:
   std::vector<char> buffer_;
   size_t line_number_;
   bool in_header_;
+  bool adjustable_buffer_;
+  // Unused buffer bytes hold kFill (non-NUL), so after gzgets() the only NUL
+  // bytes are its terminator and any read from the file (unlike comparing
+  // gztell() offsets, this does not depend on the width of z_off_t). dirty_
+  // is the number of leading bytes that may not hold kFill.
+  static constexpr char kFill = '\n';
+  size_t dirty_;
 
   static bool is_blank(const std::string& line) {
     for (char c : line) {
@@ -122,12 +158,15 @@ private:
   }
 
   // Read one complete physical line, which may span several buffer fills.
-  // Header lines may be any length; a data line longer than the buffer is an
-  // error, since buffer_length is documented to bound the line length.
+  // Header lines may be any length (only their first buffer fill is kept);
+  // a data line longer than the buffer is an error, since buffer_length is
+  // documented to bound the line length.
   bool read_physical_line(std::string& line) {
     line.clear();
     const size_t cap = buffer_.size();
     while (true) {
+      std::memset(buffer_.data(), kFill, dirty_);
+      dirty_ = cap;
       char* res = gzgets(fh_, buffer_.data(), static_cast<int>(cap));
       if (res == NULL) {
         check_error();
@@ -137,19 +176,30 @@ private:
         break;  // final line without a trailing newline
       }
       size_t n = std::strlen(buffer_.data());
-      if (!line.empty() && !(in_header_ && line[0] == '#')) {
-        fail("Line ", line_number_ + 1, " of fragment file ", path_,
-             " is longer than the read buffer (", cap,
-             " bytes); increase buffer_length");
+      // bytes past n are only written for a line containing NUL (an error)
+      dirty_ = n + 1;
+      const bool header = in_header_ && !line.empty() && line[0] == '#';
+      if (!header) {
+        if (!line.empty()) {
+          fail("Line ", line_number_ + 1, " of fragment file ", path_,
+               " is longer than the read buffer (", cap, " bytes)",
+               adjustable_buffer_ ? "; increase buffer_length" : "");
+        }
+        line.append(buffer_.data(), n);
       }
-      line.append(buffer_.data(), n);
       if (n > 0 && buffer_[n - 1] == '\n') {
         break;
       }
       if (n + 1 < cap) {
         // gzgets stopped before filling the buffer without reaching a
-        // newline: end of input or a read error
+        // newline: end of input, a read error, or a NUL byte in the line
+        // (strlen stops at the NUL, so the rest of the line would be silently
+        // lost; gzgets' terminator then lies after position n)
         check_error();
+        if (std::memchr(buffer_.data() + n + 1, '\0', cap - n - 1) != NULL) {
+          fail("Line ", line_number_ + 1, " of fragment file ", path_,
+               " contains a NUL byte; the file may be corrupt");
+        }
         if (!line.empty()) {
           break;
         }
@@ -227,7 +277,17 @@ inline bool parse_integer(const char* s, size_t len, long long min_value,
   return true;
 }
 
-// Line counter to stderr for long-running loops (matches previous output)
+// Write a record, adding the newline the final line of a file may lack so
+// that records appended from several files are not joined
+inline void write_record(std::ostream& out, const std::string& line) {
+  out << line;
+  if (line.empty() || line[line.size() - 1] != '\n') {
+    out << '\n';
+  }
+}
+
+// Line counter to stderr for long-running loops (matches previous output).
+// `line_counter` is the number of lines processed so far.
 inline void report_progress(size_t line_counter, bool verbose) {
   if (!verbose) {
     return;

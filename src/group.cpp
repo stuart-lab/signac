@@ -11,19 +11,20 @@
 SEXP groupCommand(
     std::string fragments,
     Rcpp::Nullable<Rcpp::StringVector> some_whitelist_cells = R_NilValue,
-    std::size_t max_lines = 0,
+    double max_lines = 0,
     bool verbose = true
 ) {
-  // opening gzipped compressed stream
-  signac::FragmentReader reader(fragments, 4096);
-
   // determine if we read the whole file or the first n lines
+  const size_t max_lines_n = signac::as_count(max_lines, "max_lines", true);
   bool read_part {false};
-  if (max_lines > 0) {
+  if (max_lines_n > 0) {
     read_part = true;
   }
 
-  size_t line_counter {1};
+  // opening gzipped compressed stream
+  signac::FragmentReader reader(fragments, 4096, false);
+
+  size_t line_counter {0};
 
   // Hash Map storing the count data
   std::unordered_map<std::string, size_t> index_hash;
@@ -90,11 +91,13 @@ SEXP groupCommand(
                    ": end coordinate (", end, ") is less than start coordinate (",
                    start, ")");
     }
-    if (!signac::parse_integer(fields.ptr[4], fields.len[4], 0, LLONG_MAX, reads)) {
+    if (!signac::parse_integer(fields.ptr[4], fields.len[4], 0,
+                               static_cast<long long>(signac::kMaxExactCount),
+                               reads)) {
       signac::fail("Line ", reader.line_number(), " of fragment file ", fragments,
                    ": invalid read count '",
                    std::string(fields.ptr[4], fields.len[4]),
-                   "' (expected a non-negative integer)");
+                   "' (expected a non-negative integer no greater than 2^53)");
     }
     cb_seq.assign(fields.ptr[3], fields.len[3]);
 
@@ -119,6 +122,12 @@ SEXP groupCommand(
     } else {
       // extracting the index
       cb_idx = it->second;
+      if (static_cast<uint64_t>(reads) >
+            signac::kMaxExactCount - read_count[cb_idx]) {
+        signac::fail("Line ", reader.line_number(), " of fragment file ",
+                     fragments, ": total read count for cell '", cb_seq,
+                     "' exceeds 2^53 and cannot be represented exactly");
+      }
 
       // increment the count
       freq_count[cb_idx] += 1;
@@ -129,7 +138,7 @@ SEXP groupCommand(
 
     line_counter += 1;
     if (read_part) {
-      if (line_counter > max_lines) {
+      if (line_counter >= max_lines_n) {
         break;
       }
     }

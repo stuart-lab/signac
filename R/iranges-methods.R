@@ -1,6 +1,5 @@
 #' @include generics.R
 #' @importFrom methods callGeneric
-#' @importFrom SeuratObject DefaultAssay
 #' @importFrom IRanges precede follow nearest distance distanceToNearest findOverlaps countOverlaps coverage reduce disjoin gaps isDisjoint disjointBins
 NULL
 
@@ -77,8 +76,7 @@ setMethod(
   definition = function(
     x, subject, select = c("arbitrary", "all"), ignore.strand = FALSE
   ) {
-    assay <- DefaultAssay(object = subject)
-    subject <- granges(x = subject[[assay]])
+    subject <- granges(x = subject)
     callGeneric()
   }
 )
@@ -91,8 +89,7 @@ setMethod(
   definition = function(
     x, subject, select = c("arbitrary", "all"), ignore.strand = FALSE
   ) {
-    assay <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay]])
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -105,10 +102,8 @@ setMethod(
   definition = function(
     x, subject, select = c("arbitrary", "all"), ignore.strand = FALSE
   ) {
-    assay.s <- DefaultAssay(object = subject)
-    subject <- granges(x = subject[[assay.s]])
-    assay.x <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay.x]])
+    subject <- granges(x = subject)
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -165,8 +160,7 @@ setMethod(
   definition = function(
     x, subject, select = c("arbitrary", "all"), ignore.strand = FALSE
   ) {
-    assay <- DefaultAssay(object = subject)
-    subject <- granges(x = subject[[assay]])
+    subject <- granges(x = subject)
     callGeneric()
   }
 )
@@ -179,8 +173,7 @@ setMethod(
   definition = function(
     x, subject, select = c("arbitrary", "all"), ignore.strand = FALSE
   ) {
-    assay <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay]])
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -193,10 +186,8 @@ setMethod(
   definition = function(
     x, subject, select = c("arbitrary", "all"), ignore.strand = FALSE
   ) {
-    assay.s <- DefaultAssay(object = subject)
-    subject <- granges(x = subject[[assay.s]])
-    assay.x <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay.x]])
+    subject <- granges(x = subject)
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -251,8 +242,7 @@ setMethod(
   definition = function(
     x, subject, select = c("arbitrary", "all"), ignore.strand = FALSE
   ) {
-    assay <- DefaultAssay(object = subject)
-    subject <- granges(x = subject[[assay]])
+    subject <- granges(x = subject)
     callGeneric()
   }
 )
@@ -265,8 +255,7 @@ setMethod(
   definition = function(
     x, subject, select = c("arbitrary", "all"), ignore.strand = FALSE
   ) {
-    assay <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay]])
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -279,10 +268,8 @@ setMethod(
   definition = function(
     x, subject, select = c("arbitrary", "all"), ignore.strand = FALSE
   ) {
-    assay.s <- DefaultAssay(object = subject)
-    subject <- granges(x = subject[[assay.s]])
-    assay.x <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay.x]])
+    subject <- granges(x = subject)
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -341,8 +328,7 @@ setMethod(
   definition = function(
     x, y, ignore.strand = FALSE, ...
   ) {
-    assay <- DefaultAssay(object = y)
-    y <- granges(x = y[[assay]])
+    y <- granges(x = y)
     callGeneric()
   }
 )
@@ -355,8 +341,7 @@ setMethod(
   definition = function(
     x, y, ignore.strand = FALSE, ...
   ) {
-    assay <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay]])
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -369,10 +354,8 @@ setMethod(
   definition = function(
     x, y, ignore.strand = FALSE, ...
   ) {
-    assay.x <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay.x]])
-    assay.y <- DefaultAssay(object = y)
-    y <- granges(x = y[[assay.y]])
+    x <- granges(x = x)
+    y <- granges(x = y)
     callGeneric()
   }
 )
@@ -427,8 +410,7 @@ setMethod(
   definition = function(
     x, subject, ignore.strand = FALSE, ...
   ) {
-    assay <- DefaultAssay(object = subject)
-    subject <- granges(x = subject[[assay]])
+    subject <- granges(x = subject)
     callGeneric()
   }
 )
@@ -441,8 +423,7 @@ setMethod(
   definition = function(
     x, subject, ignore.strand = FALSE, ...
   ) {
-    assay <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay]])
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -455,10 +436,8 @@ setMethod(
   definition = function(
     x, subject, ignore.strand = FALSE, ...
   ) {
-    assay.s <- DefaultAssay(object = subject)
-    subject <- granges(x = subject[[assay.s]])
-    assay.x <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay.x]])
+    subject <- granges(x = subject)
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -475,10 +454,13 @@ setMethod(
 #' [SeuratObject::Seurat()] object, you can also call `findOverlaps`
 #' directly on the Seurat object.
 #'
-#' @param query,subject A [GRangesAssay-class] object
+#' @param query,subject A [GRangesAssay-class] object. If `subject` is
+#' missing, overlaps of `query` with itself are found.
 #' @param maxgap,minoverlap,type,select,ignore.strand See
 #' `?[findOverlaps][GenomicRanges::findOverlaps]` in the [GenomicRanges] and
 #' [IRanges] packages.
+#' @param ... Additional arguments passed to the [GenomicRanges] method,
+#' for example `drop.self` and `drop.redundant` when `subject` is missing.
 #' @return See [GenomicRanges::findOverlaps()]
 #'
 #' @name findOverlaps-methods
@@ -497,23 +479,25 @@ setMethod(
     query, subject, maxgap = -1L, minoverlap = 0L,
     type = c("any", "start", "end", "within", "equal"),
     select = c("all", "first", "last", "arbitrary"),
-    ignore.strand = FALSE
+    ignore.strand = FALSE,
+    ...
   ) {
     subject <- granges(x = subject)
     callGeneric()
   }
 )
 
-#' @describeIn findOverlaps-methods method for GRangesAssay, Vector
+#' @describeIn findOverlaps-methods method for GRangesAssay, ANY
 #' @concept overlaps
 setMethod(
   f = "findOverlaps",
-  signature = c("GRangesAssay", "Vector"),
+  signature = c("GRangesAssay", "ANY"),
   definition = function(
     query, subject, maxgap = -1L, minoverlap = 0L,
     type = c("any", "start", "end", "within", "equal"),
     select = c("all", "first", "last", "arbitrary"),
-    ignore.strand = FALSE
+    ignore.strand = FALSE,
+    ...
   ) {
     query <- granges(x = query)
     callGeneric()
@@ -529,7 +513,8 @@ setMethod(
     query, subject, maxgap = -1L, minoverlap = 0L,
     type = c("any", "start", "end", "within", "equal"),
     select = c("all", "first", "last", "arbitrary"),
-    ignore.strand = FALSE
+    ignore.strand = FALSE,
+    ...
   ) {
     query <- granges(x = query)
     subject <- granges(x = subject)
@@ -546,27 +531,27 @@ setMethod(
     query, subject, maxgap = -1L, minoverlap = 0L,
     type = c("any", "start", "end", "within", "equal"),
     select = c("all", "first", "last", "arbitrary"),
-    ignore.strand = FALSE
+    ignore.strand = FALSE,
+    ...
   ) {
-    assay <- DefaultAssay(object = subject)
-    subject <- granges(x = subject[[assay]])
+    subject <- granges(x = subject)
     callGeneric()
   }
 )
 
-#' @describeIn findOverlaps-methods method for Seurat, Vector
+#' @describeIn findOverlaps-methods method for Seurat, ANY
 #' @concept overlaps
 setMethod(
   f = "findOverlaps",
-  signature = c("Seurat", "Vector"),
+  signature = c("Seurat", "ANY"),
   definition = function(
     query, subject, maxgap = -1L, minoverlap = 0L,
     type = c("any", "start", "end", "within", "equal"),
     select = c("all", "first", "last", "arbitrary"),
-    ignore.strand = FALSE
+    ignore.strand = FALSE,
+    ...
   ) {
-    assay <- DefaultAssay(object = query)
-    query <- granges(x = query[[assay]])
+    query <- granges(x = query)
     callGeneric()
   }
 )
@@ -580,18 +565,18 @@ setMethod(
     query, subject, maxgap = -1L, minoverlap = 0L,
     type = c("any", "start", "end", "within", "equal"),
     select = c("all", "first", "last", "arbitrary"),
-    ignore.strand = FALSE
+    ignore.strand = FALSE,
+    ...
   ) {
-    assay.s <- DefaultAssay(object = subject)
-    assay.q <- DefaultAssay(object = query)
-    query <- granges(x = query[[assay.q]])
-    subject <- granges(x = subject[[assay.s]])
+    query <- granges(x = query)
+    subject <- granges(x = subject)
     callGeneric()
   }
 )
 
 #' @aliases countOverlaps
 #' @describeIn findOverlaps-methods method for Vector, GRangesAssay
+#' @exportMethod countOverlaps
 #' @concept overlaps
 setMethod(
   f = "countOverlaps",
@@ -599,22 +584,24 @@ setMethod(
   definition = function(
     query, subject, maxgap = -1L, minoverlap = 0L,
     type = c("any", "start", "end", "within", "equal"),
-    ignore.strand = FALSE
+    ignore.strand = FALSE,
+    ...
   ) {
     subject <- granges(x = subject)
     callGeneric()
   }
 )
 
-#' @describeIn findOverlaps-methods method for GRangesAssay, Vector
+#' @describeIn findOverlaps-methods method for GRangesAssay, ANY
 #' @concept overlaps
 setMethod(
   f = "countOverlaps",
-  signature = c("GRangesAssay", "Vector"),
+  signature = c("GRangesAssay", "ANY"),
   definition = function(
     query, subject, maxgap = -1L, minoverlap = 0L,
     type = c("any", "start", "end", "within", "equal"),
-    ignore.strand = FALSE
+    ignore.strand = FALSE,
+    ...
   ) {
     query <- granges(x = query)
     callGeneric()
@@ -629,7 +616,8 @@ setMethod(
   definition = function(
     query, subject, maxgap = -1L, minoverlap = 0L,
     type = c("any", "start", "end", "within", "equal"),
-    ignore.strand = FALSE
+    ignore.strand = FALSE,
+    ...
   ) {
     subject <- granges(x = subject)
     query <- granges(x = query)
@@ -637,18 +625,18 @@ setMethod(
   }
 )
 
-#' @describeIn findOverlaps-methods method for Seurat, Vector
+#' @describeIn findOverlaps-methods method for Seurat, ANY
 #' @concept overlaps
 setMethod(
   f = "countOverlaps",
-  signature = c("Seurat", "Vector"),
+  signature = c("Seurat", "ANY"),
   definition = function(
     query, subject, maxgap = -1L, minoverlap = 0L,
     type = c("any", "start", "end", "within", "equal"),
-    ignore.strand = FALSE
+    ignore.strand = FALSE,
+    ...
   ) {
-    assay <- DefaultAssay(object = query)
-    query <- granges(x = query[[assay]])
+    query <- granges(x = query)
     callGeneric()
   }
 )
@@ -661,10 +649,10 @@ setMethod(
   definition = function(
     query, subject, maxgap = -1L, minoverlap = 0L,
     type = c("any", "start", "end", "within", "equal"),
-    ignore.strand = FALSE
+    ignore.strand = FALSE,
+    ...
   ) {
-    assay <- DefaultAssay(object = subject)
-    subject <- granges(x = subject[[assay]])
+    subject <- granges(x = subject)
     callGeneric()
   }
 )
@@ -677,12 +665,11 @@ setMethod(
   definition = function(
     query, subject, maxgap = -1L, minoverlap = 0L,
     type = c("any", "start", "end", "within", "equal"),
-    ignore.strand = FALSE
+    ignore.strand = FALSE,
+    ...
   ) {
-    assay.s <- DefaultAssay(object = subject)
-    assay.q <- DefaultAssay(object = query)
-    subject <- granges(x = subject[[assay.s]])
-    query <- granges(x = query[[assay.q]])
+    subject <- granges(x = subject)
+    query <- granges(x = query)
     callGeneric()
   }
 )
@@ -731,8 +718,7 @@ setMethod(
     x, shift = 0L, width = NULL, weight = 1L,
     method = c("auto", "sort", "hash")
   ) {
-    assay <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay]])
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -748,7 +734,7 @@ setMethod(
 #' @param x A [GRangesAssay-class] object
 #' @param ... Additional arguments
 #' @param with.revmap See [IRanges::inter-range-methods()] in the
-#' \pkg{IRanges} packages
+#' **IRanges** package
 #' @param na.rm Ignored
 #'
 #' @aliases range range,GRangesAssay-method
@@ -778,8 +764,7 @@ setMethod(
   definition = function(
     x, ..., with.revmap = FALSE, na.rm = FALSE
   ) {
-    assay <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay]])
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -810,8 +795,7 @@ setMethod(
   definition = function(
     x, drop.empty.ranges = FALSE, ...
   ) {
-    assay <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay]])
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -841,8 +825,7 @@ setMethod(
   definition = function(
     x, start = NA, end = NA
   ) {
-    assay <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay]])
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -866,8 +849,7 @@ setMethod(
   f = "disjoin",
   signature = "Seurat",
   definition = function(x, ...) {
-    assay <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay]])
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -892,8 +874,7 @@ setMethod(
   f = "isDisjoint",
   signature = "Seurat",
   definition = function(x, ...) {
-    assay <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay]])
+    x <- granges(x = x)
     callGeneric()
   }
 )
@@ -918,8 +899,7 @@ setMethod(
   f = "disjointBins",
   signature = "Seurat",
   definition = function(x, ...) {
-    assay <- DefaultAssay(object = x)
-    x <- granges(x = x[[assay]])
+    x <- granges(x = x)
     callGeneric()
   }
 )

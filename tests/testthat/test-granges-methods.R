@@ -128,3 +128,91 @@ test_that("Seurat-level dispatch matches GRangesAssay dispatch", {
   expect_identical(range(x = atac_small), range(x = atac_small[["peaks"]]))
   expect_identical(coverage(x = atac_small), coverage(x = atac_small[["peaks"]]))
 })
+
+test_that("granges respects use.names", {
+  gr <- granges(x = atac_small)
+  names(gr) <- paste0("peak", seq_along(gr))
+  assay <- CreateGRangesAssay(
+    counts = LayerData(object = atac_small, assay = "peaks", layer = "counts"),
+    ranges = gr
+  )
+  expect_identical(names(granges(x = assay)), names(gr))
+  expect_null(names(granges(x = assay, use.names = FALSE)))
+  obj <- CreateSeuratObject(counts = assay, assay = "peaks")
+  expect_identical(names(granges(x = obj)), names(gr))
+  expect_null(names(granges(x = obj, use.names = FALSE)))
+  expect_error(granges(x = assay, use.names = NA), "TRUE or FALSE")
+  expect_error(granges(x = obj, use.names = "yes"), "TRUE or FALSE")
+})
+
+test_that("findOverlaps/countOverlaps work with subject missing", {
+  peaks <- atac_small[["peaks"]]
+  gr <- granges(x = peaks)
+  # atac_small peaks do not overlap each other, so use a large maxgap
+  expected <- findOverlaps(query = gr, maxgap = 1e6)
+  expect_gt(length(x = expected), length(x = gr))
+  expect_identical(findOverlaps(query = peaks, maxgap = 1e6), expected)
+  expect_identical(findOverlaps(query = atac_small, maxgap = 1e6), expected)
+  expect_identical(
+    countOverlaps(query = peaks, maxgap = 1e6),
+    countOverlaps(query = gr, maxgap = 1e6)
+  )
+  expect_identical(
+    countOverlaps(query = atac_small, maxgap = 1e6),
+    countOverlaps(query = gr, maxgap = 1e6)
+  )
+})
+
+test_that("self-overlap arguments are passed through for subject missing", {
+  peaks <- atac_small[["peaks"]]
+  gr <- granges(x = peaks)
+  expected <- findOverlaps(
+    query = gr, maxgap = 1e6, drop.self = TRUE, drop.redundant = TRUE
+  )
+  expect_identical(
+    findOverlaps(
+      query = peaks, maxgap = 1e6, drop.self = TRUE, drop.redundant = TRUE
+    ),
+    expected
+  )
+  expect_identical(
+    findOverlaps(
+      query = atac_small, maxgap = 1e6, drop.self = TRUE, drop.redundant = TRUE
+    ),
+    expected
+  )
+  expect_identical(
+    countOverlaps(query = peaks, maxgap = 1e6, drop.self = TRUE),
+    countOverlaps(query = gr, maxgap = 1e6, drop.self = TRUE)
+  )
+  expect_identical(
+    countOverlaps(query = atac_small, maxgap = 1e6, drop.self = TRUE),
+    countOverlaps(query = gr, maxgap = 1e6, drop.self = TRUE)
+  )
+})
+
+test_that("findOverlaps/countOverlaps work between GRangesAssay and Seurat", {
+  peaks <- atac_small[["peaks"]]
+  gr <- granges(x = peaks)
+  expected <- findOverlaps(query = gr, subject = gr, maxgap = 1e6)
+  expect_identical(
+    findOverlaps(query = peaks, subject = atac_small, maxgap = 1e6),
+    expected
+  )
+  expect_identical(
+    findOverlaps(query = atac_small, subject = peaks, maxgap = 1e6),
+    expected
+  )
+  expect_identical(
+    findOverlaps(query = peaks, subject = atac_small, select = "first"),
+    findOverlaps(query = gr, subject = gr, select = "first")
+  )
+  expect_identical(
+    countOverlaps(query = peaks, subject = atac_small, maxgap = 1e6),
+    countOverlaps(query = gr, subject = gr, maxgap = 1e6)
+  )
+  expect_identical(
+    countOverlaps(query = atac_small, subject = peaks, maxgap = 1e6),
+    countOverlaps(query = gr, subject = gr, maxgap = 1e6)
+  )
+})

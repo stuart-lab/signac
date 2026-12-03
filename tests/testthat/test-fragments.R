@@ -148,60 +148,6 @@ test_that("CountFragments works", {
   )
 })
 
-test_that("ExtractFragments works", {
-  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
-  fpath_headered <- system.file(
-    "extdata", "fragments_header.tsv.gz", package = "Signac"
-  )
-  cells <- colnames(x = atac_small)
-  names(x = cells) <- paste0("test_", cells)
-  frags <- CreateFragmentObject(
-    path = fpath,
-    cells = cells,
-    verbose = FALSE,
-    tolerance = 0.5
-  )
-  counts <- ExtractFragments(fragments = frags, verbose = FALSE)
-  frags_headered <- CreateFragmentObject(
-    path = fpath_headered,
-    cells = cells,
-    verbose = FALSE,
-    tolerance = 0.5
-  )
-  counts_headered <- ExtractFragments(
-    fragments = frags_headered, verbose = FALSE
-  )
-
-  expect_equal(
-    object = counts_headered,
-    expected = counts
-  )
-
-  expect_equal(
-    object = counts$CB,
-    expected = names(x = cells)
-  )
-
-  expect_equal(
-    object = head(x = counts$frequency_count),
-    expected = c(1, 0, 2, 3, 3, 5)
-  )
-  expect_equal(
-    object = head(x = counts$mononucleosomal),
-    expected = c(0, 0, 0, 1, 1, 0)
-  )
-
-  expect_equal(
-    object = head(x = counts$nucleosome_free),
-    expected = c(1, 0, 2, 2, 2, 5)
-  )
-
-  expect_equal(
-    object = head(x = counts$reads_count),
-    expected = c(1, 0, 3, 10, 8, 10)
-  )
-})
-
 test_that("ValidateCells works", {
   fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
   fpath_headered <- system.file(
@@ -270,6 +216,32 @@ test_that("ValidateCells does not pass trivially for one cell", {
     Signac:::ValidateCells(
       object = frags, cells = "NOT_A_CELL", tolerance = 1, verbose = FALSE
     )
+  )
+})
+
+test_that("ValidateCells checks tolerance and max.lines", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  frags <- CreateFragmentObject(
+    path = fpath, validate.fragments = FALSE, verbose = FALSE
+  )
+  real <- colnames(x = atac_small)[1]
+  expect_error(
+    object = Signac:::ValidateCells(
+      object = frags, cells = real, tolerance = NA, verbose = FALSE
+    ),
+    regexp = "tolerance"
+  )
+  expect_error(
+    object = Signac:::ValidateCells(
+      object = frags, cells = real, max.lines = -1, verbose = FALSE
+    ),
+    regexp = "max.lines"
+  )
+  expect_error(
+    object = Signac:::ValidateCells(
+      object = frags, cells = real, max.lines = 10.5, verbose = FALSE
+    ),
+    regexp = "max.lines"
   )
 })
 
@@ -711,6 +683,23 @@ test_that("renameSeqlevels errors when seqlevels not set", {
   )
 })
 
+test_that("seqlevelsStyle gets and sets the style on Fragment2", {
+  f <- CreateFragmentObject(path = fpath, verbose = FALSE)
+  seqlevels(f) <- c(chr1 = "chr1", chr2 = "chr2")
+  expect_equal(seqlevelsStyle(f), "UCSC")
+  seqlevelsStyle(f) <- "NCBI"
+  expect_equal(seqlevels(f), c("1", "2"))
+  expect_equal(unname(f@seqlevels), c("chr1", "chr2"))
+})
+
+test_that("seqlevelsStyle errors when seqlevels not set", {
+  f <- CreateFragmentObject(path = fpath, verbose = FALSE)
+  expect_error(seqlevelsStyle(f), regexp = "seqlevels information not set")
+  expect_error(
+    seqlevelsStyle(f) <- "NCBI", regexp = "seqlevels information not set"
+  )
+})
+
 # Cells<- ----------------------------------------------------------------------
 
 test_that("Cells<- assignment works for Fragment2", {
@@ -843,4 +832,220 @@ test_that("groupCommand rejects a fragment ending before it starts", {
     "Line 1 .*less than start"
   )
   unlink(p)
+})
+
+# hashes and UpdatePath -------------------------------------------------------
+
+test_that("ValidateHash returns FALSE when no hash is stored", {
+  f <- CreateFragmentObject(path = fpath, verbose = FALSE)
+  expect_true(object = ValidateHash(object = f, verbose = FALSE))
+  # objects created from a remote file store NA hashes
+  slot(object = f, name = "hash") <- c(NA_character_, NA_character_)
+  expect_false(object = ValidateHash(object = f, verbose = FALSE))
+  slot(object = f, name = "hash") <- character()
+  expect_false(object = ValidateHash(object = f, verbose = FALSE))
+})
+
+test_that("UpdatePath moves a remote Fragment object to a local file", {
+  f <- CreateFragmentObject(path = fpath, verbose = FALSE)
+  remote <- f
+  slot(object = remote, name = "file.path") <- "http://example.com/f.tsv.gz"
+  slot(object = remote, name = "file.index") <-
+    "http://example.com/f.tsv.gz.tbi"
+  slot(object = remote, name = "hash") <- c(NA_character_, NA_character_)
+  expect_warning(
+    object = updated <- UpdatePath(
+      object = remote, new.path = fpath, verbose = FALSE
+    ),
+    regexp = "No MD5 hash stored"
+  )
+  expect_identical(object = updated, expected = f)
+  expect_true(object = ValidateHash(object = updated, verbose = FALSE))
+})
+
+test_that("UpdatePath updates and normalizes the index path", {
+  f <- CreateFragmentObject(path = fpath, verbose = FALSE)
+  idx.dir <- tempfile(pattern = "idx")
+  dir.create(path = idx.dir)
+  withr::defer(expr = unlink(x = idx.dir, recursive = TRUE))
+  file.copy(from = paste0(fpath, ".tbi"), to = file.path(idx.dir, "f.tbi"))
+  # relative index path, same fragment file
+  withr::with_dir(new = idx.dir, code = {
+    updated <- UpdatePath(
+      object = f, new.path = fpath, new.index.path = "f.tbi", verbose = FALSE
+    )
+  })
+  expect_equal(
+    object = GetFragmentData(object = updated, slot = "file.index"),
+    expected = normalizePath(path = file.path(idx.dir, "f.tbi"))
+  )
+  expect_equal(
+    object = GetFragmentData(object = updated, slot = "file.path"),
+    expected = GetFragmentData(object = f, slot = "file.path")
+  )
+  # an index that does not match the stored hash is rejected
+  writeLines(text = "not an index", con = file.path(idx.dir, "bad.tbi"))
+  expect_error(
+    object = UpdatePath(
+      object = f, new.path = fpath,
+      new.index.path = file.path(idx.dir, "bad.tbi"), verbose = FALSE
+    ),
+    regexp = "MD5 sum does not match"
+  )
+})
+
+test_that("UpdatePath keeps an index for a remote file", {
+  url <- "https://example.org/frags.tsv.gz"
+  f <- CreateFragmentObject(path = fpath, verbose = FALSE)
+  slot(object = f, name = "file.path") <- url
+  slot(object = f, name = "file.index") <- paste0(url, ".tbi")
+  slot(object = f, name = "hash") <- c(NA_character_, NA_character_)
+  # index-only update of a remote file
+  updated <- UpdatePath(
+    object = f, new.path = url,
+    new.index.path = "https://example.org/other.tbi", verbose = FALSE
+  )
+  expect_equal(
+    object = GetFragmentData(object = updated, slot = "file.index"),
+    expected = "https://example.org/other.tbi"
+  )
+  # a new remote file without an index defaults to <path>.tbi
+  url2 <- "https://example.org/frags2.tsv.gz"
+  updated <- UpdatePath(object = f, new.path = url2, verbose = FALSE)
+  expect_equal(
+    object = GetFragmentData(object = updated, slot = "file.index"),
+    expected = paste0(url2, ".tbi")
+  )
+})
+
+test_that("renameSeqlevels ignores names that are not seqlevels", {
+  f <- CreateFragmentObject(path = fpath, verbose = FALSE)
+  seqlevels(f) <- c(chr1 = "chr1", chr2 = "chr2")
+  expect_warning(
+    object = f2 <- renameSeqlevels(f, value = c(chr1 = "1", chrX = "X")),
+    regexp = "invalid seqlevels .*chrX.* ignored"
+  )
+  expect_equal(object = seqlevels(f2), expected = c("1", "chr2"))
+  expect_equal(
+    object = unname(obj = GetFragmentData(object = f2, slot = "seqlevels")),
+    expected = c("chr1", "chr2")
+  )
+})
+
+# SplitFragments ---------------------------------------------------------------
+
+test_that("SplitFragments uses every assay cell when cells are not stored", {
+  f <- CreateFragmentObject(path = fpath, verbose = FALSE)
+  obj <- atac_small
+  obj[["peaks"]] <- SetAssayData(
+    object = obj[["peaks"]], layer = "fragments", new.data = list(f)
+  )
+  expect_null(object = Cells(x = Fragments(object = obj)[[1]]))
+  outdir <- tempfile(pattern = "split_nocells")
+  dir.create(path = outdir)
+  withr::defer(expr = unlink(x = outdir, recursive = TRUE))
+  SplitFragments(
+    object = obj, group.by = "cluster", outdir = outdir, verbose = FALSE
+  )
+  expect_setequal(
+    object = list.files(path = outdir), expected = c("1.bed", "2.bed")
+  )
+  bed <- read.table(file = file.path(outdir, "1.bed"), sep = "\t")
+  expect_gt(object = nrow(x = bed), expected = 0)
+  expect_true(object = all(
+    bed$V4 %in% colnames(x = atac_small)[atac_small$cluster == "1"]
+  ))
+})
+
+# atac_small with the cells stored in its fragment object
+split_test_object <- function() {
+  obj <- atac_small
+  Fragments(obj) <- NULL
+  Fragments(obj) <- CreateFragmentObject(
+    path = fpath, cells = colnames(x = obj), verbose = FALSE,
+    validate.fragments = FALSE
+  )
+  return(obj)
+}
+
+test_that("SplitFragments skips cells with a missing group", {
+  obj <- split_test_object()
+  obj$grp <- rep(x = c("a b", NA), length.out = ncol(x = obj))
+  outdir <- tempfile(pattern = "split_na")
+  dir.create(path = outdir)
+  withr::defer(expr = unlink(x = outdir, recursive = TRUE))
+  SplitFragments(
+    object = obj, group.by = "grp", outdir = outdir, verbose = FALSE
+  )
+  expect_equal(object = list.files(path = outdir), expected = "a_b.bed")
+  bed <- read.table(file = file.path(outdir, "a_b.bed"), sep = "\t")
+  expect_true(object = all(bed$V4 %in% colnames(x = obj)[!is.na(obj$grp)]))
+})
+
+test_that("SplitFragments overwrites existing output when re-run", {
+  obj <- split_test_object()
+  outdir <- tempfile(pattern = "split_rerun")
+  dir.create(path = outdir)
+  withr::defer(expr = unlink(x = outdir, recursive = TRUE))
+  split_rows <- function(object) {
+    SplitFragments(
+      object = object, group.by = "cluster", outdir = outdir, verbose = FALSE
+    )
+    nrow(x = read.table(file = file.path(outdir, "1.bed"), sep = "\t"))
+  }
+  n1 <- split_rows(object = obj)
+  expect_gt(object = n1, expected = 0)
+  expect_equal(object = split_rows(object = obj), expected = n1)
+  # with the cells split across two fragment objects, the second is appended to
+  # the first and the combined output is still overwritten on re-run
+  Fragments(obj) <- NULL
+  cells <- colnames(x = obj)
+  half <- seq_along(along.with = cells) %% 2 == 0
+  frags <- lapply(X = list(cells[half], cells[!half]), FUN = function(x) {
+    CreateFragmentObject(
+      path = fpath, cells = x, verbose = FALSE, validate.fragments = FALSE
+    )
+  })
+  obj[["peaks"]] <- SetAssayData(
+    object = obj[["peaks"]], layer = "fragments", new.data = frags
+  )
+  expect_equal(object = split_rows(object = obj), expected = n1)
+  expect_equal(object = split_rows(object = obj), expected = n1)
+})
+
+test_that("SplitFragments errors when group names collide as file names", {
+  obj <- split_test_object()
+  obj$grp <- rep(x = c("a b", "a_b"), length.out = ncol(x = obj))
+  outdir <- tempfile(pattern = "split_collide")
+  dir.create(path = outdir)
+  withr::defer(expr = unlink(x = outdir, recursive = TRUE))
+  expect_error(
+    object = SplitFragments(
+      object = obj, group.by = "grp", outdir = outdir, verbose = FALSE
+    ),
+    regexp = "same file"
+  )
+  expect_length(object = list.files(path = outdir), n = 0)
+})
+
+test_that("FilterCells removes its temporary file when filtering fails", {
+  bad <- tempfile(fileext = ".tsv.gz")
+  withr::defer(expr = unlink(x = bad))
+  con <- gzfile(description = bad, open = "w")
+  # the first record is valid, so the output is opened before the error
+  writeLines(
+    text = c(
+      "chr1\t1\t100\tAAACGAACAAGCACTT-1\t1", "chr1\t200\t300"
+    ),
+    con = con
+  )
+  close(con = con)
+  before <- list.files(path = tempdir(), pattern = "^filtercells")
+  expect_error(
+    object = FilterCells(
+      fragments = bad, cells = "x", outfile = tempfile(), verbose = FALSE
+    )
+  )
+  after <- list.files(path = tempdir(), pattern = "^filtercells")
+  expect_setequal(object = after, expected = before)
 })

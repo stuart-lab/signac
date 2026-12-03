@@ -9,7 +9,9 @@
 #' be an ontology term, and the list elements a vector of feature names present
 #' in the assay.
 #' @param group.by Name of grouping variable to use. If `NULL`, use the active
-#' cell identities.
+#' cell identities. Cells with a missing (`NA`) group are not tested as a
+#' group of their own, and are not included in the reference group of cells
+#' unless `ident.2` is supplied. At least two groups are required.
 #' @param assay Name of assay to use. If `NULL`, use the default assay.
 #' @param var.features Restrict the analysis to variable features. When `TRUE`
 #' (the default), differential testing is performed only on the variable
@@ -33,7 +35,11 @@
 #' NULL, retain all terms.
 #' @param padj.cutoff Maximum adjusted p-value for a term to be retained.
 #' @param verbose Display messages.
-#' @param ... Additional arguments passed to [Seurat::FindMarkers()]
+#' @param ... Additional arguments passed to [Seurat::FindMarkers()].
+#' `logfc.threshold` and `min.pct` default to 0 so that every tested feature
+#' is ranked for [fgsea::fgsea()]. If `ident.2` is not supplied, each group is
+#' compared with the cells of all other (non-`NA`) groups. Features are ranked by p-value, so
+#' `test.use = "roc"` is not supported.
 #'
 #' @importFrom SeuratObject VariableFeatures Idents DefaultAssay
 #' @importFrom utils txtProgressBar setTxtProgressBar
@@ -82,6 +88,15 @@ EnrichedTerms <- function(
   assay <- assay %||% DefaultAssay(object = object)
 
   marker.args <- list(...)
+  if (identical(x = marker.args[["test.use"]], y = "roc")) {
+    stop(
+      "test.use = 'roc' is not supported: features are ranked using ",
+      "differential test p-values, which the ROC test does not return"
+    )
+  }
+  # rank every tested feature unless the user asks FindMarkers to filter
+  marker.args[["logfc.threshold"]] <- marker.args[["logfc.threshold"]] %||% 0
+  marker.args[["min.pct"]] <- marker.args[["min.pct"]] %||% 0
   if (var.features) {
     var.feat <- VariableFeatures(object = object[[assay]])
     if (length(x = var.feat) == 0) {
@@ -108,17 +123,32 @@ EnrichedTerms <- function(
     cellgroups <- unique(x = Idents(object = object))
   } else {
     meta.data <- object[[]]
+    if (!(group.by %in% colnames(x = meta.data))) {
+      stop("group.by '", group.by, "' is not a column of the object metadata")
+    }
     cellgroups <- unique(x = meta.data[[group.by]])
+  }
+  cellgroups <- cellgroups[!is.na(x = cellgroups)]
+  if (length(x = cellgroups) < 2) {
+    stop(
+      "At least two cell groups are required to find enriched terms, found ",
+      length(x = cellgroups)
+    )
   }
   pred <- list()
   if (verbose) {
     pb <- txtProgressBar(
-      min = 1,
+      min = 0,
       max = length(x = cellgroups),
       style = 3
     )
+    on.exit(expr = close(con = pb), add = TRUE)
   }
+  user.ident.2 <- "ident.2" %in% names(x = marker.args)
   for (i in seq_along(along.with = cellgroups)) {
+    if (!user.ident.2) {
+      marker.args[["ident.2"]] <- setdiff(x = cellgroups, y = cellgroups[[i]])
+    }
     mk <- do.call(
       what = Seurat::FindMarkers,
       args = c(
@@ -173,21 +203,49 @@ EnrichedTerms <- function(
 # The score for each feature is sign(avg_log2FC) * -log10(p_val), so that
 # strongly up-regulated features get large positive scores and strongly
 # down-regulated features get large negative scores. A p-value of exactly zero
-# produces an infinite score (+Inf when up-regulated, -Inf when down-regulated);
-# each infinite score is capped at the most extreme finite score of the same
-# sign. Capping the two signs separately keeps up-regulated features at the top
-# of the ranking and down-regulated features at the bottom
+# produces an infinite score; these features are placed just beyond the most
+# extreme finite score of the same sign, ordered by avg_log2FC, so they do not
+# share one tied value. Features with a missing p-value or fold change are
+# removed with a warning.
 # @param markers A data frame of differential test results with columns
 #   `avg_log2FC` and `p_val` and feature names as row names (as returned by
 #   [Seurat::FindMarkers()]).
 # @return A named numeric vector of ranking statistics.
 RankFeatures <- function(markers) {
-  rank_score <- sign(x = markers$avg_log2FC) * -log10(x = markers$p_val)
+  if (is.null(x = markers$p_val) || is.null(x = markers$avg_log2FC)) {
+    stop(
+      "Differential test results must contain 'p_val' and 'avg_log2FC' ",
+      "columns to rank features"
+    )
+  }
+  fc <- markers$avg_log2FC
+  rank_score <- sign(x = fc) * -log10(x = markers$p_val)
+  # a p-value of zero with no fold change has no direction (0 * Inf is NaN)
+  rank_score[which(x = fc == 0 & markers$p_val == 0)] <- 0
   ranked_list <- setNames(object = rank_score, nm = rownames(x = markers))
+  # fgsea requires every statistic to be a number
+  missing.stat <- is.na(x = ranked_list)
+  if (any(missing.stat)) {
+    warning(
+      "Removing ", sum(missing.stat), " features with a missing p-value or ",
+      "fold change from the ranked list",
+      call. = FALSE
+    )
+    ranked_list <- ranked_list[!missing.stat]
+    fc <- fc[!missing.stat]
+  }
   finite_scores <- ranked_list[is.finite(x = ranked_list)]
-  pos_cap <- if (length(x = finite_scores) > 0) max(finite_scores) else 1
-  neg_cap <- if (length(x = finite_scores) > 0) min(finite_scores) else -1
-  ranked_list[ranked_list == Inf] <- pos_cap
-  ranked_list[ranked_list == -Inf] <- neg_cap
+  pos_cap <- max(c(finite_scores, 0))
+  neg_cap <- min(c(finite_scores, 0))
+  # step between consecutive p = 0 features: small enough not to change the
+  # scale of the ranking, large enough to separate them
+  step <- 1e-6 * max(1, abs(x = c(pos_cap, neg_cap)))
+  pos_inf <- which(x = ranked_list == Inf)
+  neg_inf <- which(x = ranked_list == -Inf)
+  # larger fold changes rank further from zero
+  ranked_list[pos_inf] <- pos_cap +
+    step * rank(x = fc[pos_inf], ties.method = "average")
+  ranked_list[neg_inf] <- neg_cap -
+    step * rank(x = -fc[neg_inf], ties.method = "average")
   return(ranked_list)
 }

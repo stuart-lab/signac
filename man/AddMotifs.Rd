@@ -47,11 +47,14 @@ information and add it to an existing Seurat object or ChromatinAssay.
 If running on a Seurat object, \code{AddMotifs} will also run
 \code{\link[=RegionStats]{RegionStats()}} to compute the GC content of each peak and store
 the results in the feature metadata. PFMs or PWMs are matched to the genome
-sequence using the \code{\link[motifmatchr:matchMotifs]{motifmatchr::matchMotifs()}} function with
-default parameters to construct a matrix of motif positions in genomic
-regions.
+sequence using the \code{\link[motifmatchr:matchMotifs]{motifmatchr::matchMotifs()}} function to construct a
+matrix of motif positions in genomic regions.
+}
+\details{
+Additional arguments in \code{...} (for example \code{p.cutoff}, \code{bg} or \code{w}) are
+passed to \code{\link[motifmatchr:matchMotifs]{motifmatchr::matchMotifs()}}.
 }
 \seealso{
-\pkg{motifmatchr}
+The \strong{motifmatchr} package
 }
 \concept{motifs}

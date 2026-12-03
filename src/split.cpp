@@ -1,5 +1,7 @@
 #include <Rcpp.h>
 #include <zlib.h>
+#include <cerrno>
+#include <cstring>
 #include <iostream>
 #include <fstream>
 #include <memory>
@@ -27,13 +29,17 @@ int splitFragments(
                  cells.size(), " cells and ", idents.size(), " idents)");
   }
 
-  // ident -> output stream index
-  size_t num_idents = unique_idents.size();
+  // ident -> output stream index; duplicated idents share one stream so that
+  // no file is opened (and truncated) twice
+  std::vector<std::string> out_idents;
   std::unordered_map<std::string, size_t> ident_index;
-  ident_index.reserve(num_idents);
-  for (size_t i = 0; i < num_idents; i++) {
-    ident_index.emplace(unique_idents[i], i);
+  ident_index.reserve(unique_idents.size());
+  for (size_t i = 0; i < unique_idents.size(); i++) {
+    if (ident_index.emplace(unique_idents[i], out_idents.size()).second) {
+      out_idents.push_back(unique_idents[i]);
+    }
   }
+  const size_t num_idents = out_idents.size();
 
   // cell -> output stream index (last occurrence of a cell wins)
   std::unordered_map<std::string, size_t> cellmap;
@@ -65,10 +71,11 @@ int splitFragments(
   filenames.reserve(num_idents);
   streams.reserve(num_idents);
   for (size_t i = 0; i < num_idents; i++) {
-    std::string fileName = outdir + unique_idents[i] + suffix + ".bed";
+    std::string fileName = outdir + out_idents[i] + suffix + ".bed";
     std::unique_ptr<std::ofstream> out(new std::ofstream);
 
     // binary mode: write lines byte-for-byte (no CRLF translation on Windows)
+    errno = 0;
     if (append) {
       out->open(fileName.c_str(),
                 std::ios_base::out | std::ios_base::app | std::ios_base::binary);
@@ -77,14 +84,21 @@ int splitFragments(
                 std::ios_base::out | std::ios_base::trunc | std::ios_base::binary);
     }
     if (!out->is_open()) {
-      signac::fail("Cannot open output file for writing: ", fileName);
+      const int err = errno;
+      signac::fail("Cannot open output file for writing: ", fileName,
+                   err != 0 ? std::string(" (") + std::strerror(err) + ")" : "",
+                   err == EMFILE || err == ENFILE
+                     ? std::string("; ") + std::to_string(num_idents) +
+                       " output files must be open at once, try splitting " +
+                       "fewer groups or raising the open file limit"
+                     : "");
     }
 
     filenames.push_back(fileName);
     streams.push_back(std::move(out));
   }
 
-  size_t line_counter {1};
+  size_t line_counter {0};
 
   if (verbose) {
     Rcpp::Rcerr << "Keeping " << cellmap.size()
@@ -103,7 +117,7 @@ int splitFragments(
     auto it = cellmap.find(cb_seq);
     if (it != cellmap.end()) {
       std::ofstream& out = *streams[it->second];
-      out << line_seq;
+      signac::write_record(out, line_seq);
       if (!out) {
         signac::fail("Error writing to output file ", filenames[it->second]);
       }
@@ -111,7 +125,7 @@ int splitFragments(
 
     line_counter += 1;
     signac::report_progress(line_counter, verbose);
-    if (line_counter % 10000000 == 0) {
+    if (line_counter % 2000000 == 0) {
       Rcpp::checkUserInterrupt();
     }
   } while (reader.next(line_seq));

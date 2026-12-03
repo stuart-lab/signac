@@ -27,18 +27,11 @@ Jaccard <- function(x, y) {
     warning("Matrices contain values greater than 1.
             Please binarize matrices before running Jaccard")
   }
-  intersection <- tcrossprod(x = x, y = y)
-  union.counts.x <- rowSums(x = x)
-  union.counts.y <- rowSums(x = y)
-  A <- matrix(
-    data = rep(x = union.counts.x, ncol(x = intersection)),
-    ncol = ncol(x = intersection)
-  )
-  B <- matrix(
-    data = rep(x = union.counts.y, nrow(x = intersection)),
-    ncol = nrow(x = intersection)
-  )
-  jaccard.matrix <- as.matrix(x = intersection / ((A + t(B)) - intersection))
+  intersection <- as.matrix(x = tcrossprod(x = x, y = y))
+  # size of the union: |x_i| + |y_j| - |x_i & y_j|
+  union.counts <- outer(X = rowSums(x = x), Y = rowSums(x = y), FUN = "+")
+  union.counts <- union.counts - intersection
+  jaccard.matrix <- intersection / union.counts
   return(jaccard.matrix)
 }
 
@@ -58,6 +51,8 @@ Jaccard <- function(x, y) {
 #'
 #' @importFrom RSpectra svds
 #' @importFrom SeuratObject CreateDimReducObject
+#' @importFrom sparseMatrixStats rowVars
+#' @importFrom methods as is
 #' @importMethodsFrom Matrix t
 #'
 #' @rdname RunSVD
@@ -102,27 +97,45 @@ RunSVD.default <- function(
     }
     # data needs to be standardized
     if (inherits(x = object, what = "IterableMatrix")) {
-      # scale and center BPCells matrix
-      # opts params in BPCells:::svds.IterableMatrix not implemented
       s <- BPCells::matrix_stats(object, row_stats = "variance")
       r_means <- s$row_stats["mean", ]
       r_vars <- s$row_stats["variance", ]
-      # zero-variance features would divide by zero and propagate NaN into the
-      # embeddings; the in-memory path filters these in PrepDR5
-      keep.var <- r_vars > 0
-      if (!all(keep.var)) {
-        if (sum(keep.var) == 0) {
-          stop("None of the requested features have any variance")
+    } else {
+      if (!is.matrix(x = object) && !inherits(x = object, what = "dgCMatrix")) {
+        object <- if (is(object = object, class2 = "denseMatrix")) {
+          as.matrix(x = object)
+        } else {
+          as(object = object, Class = "CsparseMatrix")
         }
-        warning(
-          "Removing ", sum(!keep.var), " features with zero variance",
-          call. = FALSE, immediate. = TRUE
-        )
-        object <- object[keep.var, ]
-        r_means <- r_means[keep.var]
-        r_vars <- r_vars[keep.var]
-        n <- min(n, nrow(x = object) - 1)
       }
+      r_means <- rowMeans(x = object)
+      r_vars <- rowVars(x = object)
+    }
+    # constant features cannot be scaled. Rounding error can give a constant
+    # non-zero row a tiny variance (~1e-30), so compare with the mean
+    keep.var <- !is.na(x = r_vars) & r_vars > 1e-12 * r_means^2
+    if (!all(keep.var)) {
+      if (sum(keep.var) == 0) {
+        stop("None of the requested features have any variance")
+      }
+      warning(
+        "Removing ", sum(!keep.var), " features with zero variance",
+        call. = FALSE, immediate. = TRUE
+      )
+      object <- object[keep.var, , drop = FALSE]
+      n <- min(n, nrow(x = object) - 1)
+      if (n < 1) {
+        stop(
+          "Cannot compute components: only ", nrow(x = object),
+          " feature(s) with non-zero variance remain. ",
+          "At least two are required."
+        )
+      }
+      r_vars <- r_vars[keep.var]
+      r_means <- r_means[keep.var]
+    }
+    if (inherits(x = object, what = "IterableMatrix")) {
+      # opts params in BPCells:::svds.IterableMatrix not implemented
       object <- (object - r_means) / sqrt(r_vars)
     } else {
       opts <- c(opts, list("center" = TRUE, "scale" = TRUE))
@@ -166,12 +179,12 @@ RunSVD.default <- function(
       embed.sd[zero.sd] <- 1
     }
     norm.embeddings <- t((t(cell.embeddings) - embed.mean) / embed.sd)
-    if (!is.null(x = scale.max)) {
-      norm.embeddings[norm.embeddings > scale.max] <- scale.max
-      norm.embeddings[norm.embeddings < -scale.max] <- -scale.max
-    }
   } else {
     norm.embeddings <- cell.embeddings
+  }
+  if (!is.null(x = scale.max)) {
+    norm.embeddings[norm.embeddings > scale.max] <- scale.max
+    norm.embeddings[norm.embeddings < -scale.max] <- -scale.max
   }
   rownames(x = feature.loadings) <- rownames(x = object)
   colnames(x = feature.loadings) <- paste0(
@@ -192,27 +205,15 @@ RunSVD.default <- function(
   return(reduction.data)
 }
 
-# from SeuratObject (not exported)
-#' @importFrom SeuratObject VariableFeatures LayerData
+# Select and validate features for RunSVD (adapted from Seurat's internal PrepDR5)
+#' @importFrom SeuratObject VariableFeatures
 PrepDR5 <- function(
   object,
   features = NULL,
   layer = "scale.data",
   verbose = TRUE
 ) {
-  layer <- layer[1L]
-  olayer <- layer
-  layer <- Layers(object = object, search = layer)
-  if (is.null(layer)) {
-    stop(
-      paste0(
-        "No layer matching pattern '",
-        olayer,
-        "' found. Please run ScaleData and retry"
-      )
-    )
-  }
-  data.use <- LayerData(object = object, layer = layer)
+  layer <- MatchLayers(object = object, layer = layer[1L])
   features <- features %||% VariableFeatures(object = object)
   if (!length(x = features)) {
     stop(
@@ -221,47 +222,79 @@ PrepDR5 <- function(
       call. = FALSE
     )
   }
-  features.available <- features[features %in% rownames(data.use)]
+  # combine split layers (eg data.1, data.2 from RunTFIDF after merge())
+  data.use <- GetLayerData(object = object, layer = layer, features = features)
+  features <- features[!is.na(x = features)]
+  features.missing <- setdiff(x = features, y = rownames(x = data.use))
+  features.available <- features[features %in% rownames(x = data.use)]
+  if (length(x = features.missing) > 0 && isTRUE(x = verbose)) {
+    warning(
+      "The following ",
+      length(x = features.missing),
+      " features requested are not present in the ",
+      paste(layer, collapse = ", "),
+      " layer; running reduction without them: ",
+      paste(features.missing, collapse = ", "),
+      call. = FALSE,
+      immediate. = TRUE
+    )
+  }
+  if (!length(x = features.available)) {
+    stop(
+      "None of the requested features are present in the ",
+      paste(layer, collapse = ", "),
+      " layer",
+      call. = FALSE
+    )
+  }
+  data.use <- data.use[features.available, , drop = FALSE]
   if (is(data.use, "IterableMatrix")) {
     features.var <- BPCells::matrix_stats(
-      matrix = data.use[features.available, ], row_stats = "variance"
+      matrix = data.use, row_stats = "variance"
     )$row_stats["variance", ]
-    features.keep <- names(features.var)[features.var > 0]
   } else {
-    features.var <- sparseMatrixStats::rowVars(x = data.use[features.available, ])
-    features.keep <- features.available[features.var > 0]
+    features.var <- rowVars(x = data.use)
+  }
+  # features containing NA, NaN or Inf values have NA/NaN variance
+  has.var <- !is.na(x = features.var)
+  features.na <- features.available[!has.var]
+  features.zero <- unique(x = features.available[has.var & features.var <= 0])
+  features.keep <- features.available[has.var & features.var > 0]
+  if (length(x = features.na) > 0 && isTRUE(x = verbose)) {
+    warning(
+      "The following ",
+      length(x = features.na),
+      " features requested contain missing or non-finite values;",
+      " running reduction without them: ",
+      paste(features.na, collapse = ", "),
+      call. = FALSE,
+      immediate. = TRUE
+    )
   }
   if (!length(x = features.keep)) {
-    stop("None of the requested features have any variance", call. = FALSE)
-  } else if (length(x = features.keep) < length(x = features)) {
-    exclude <- setdiff(x = features, y = features.keep)
-    if (isTRUE(x = verbose)) {
-      warning(
-        "The following ",
-        length(x = exclude),
-        " features requested have zero variance;",
-        " running reduction without them: ",
-        paste(exclude, collapse = ", "),
-        call. = FALSE,
-        immediate. = TRUE
-      )
-    }
+    stop(
+      "None of the requested features have any variance",
+      if (length(x = features.na) > 0) {
+        paste0(
+          " (", length(x = features.na),
+          " features contain missing or non-finite values)"
+        )
+      },
+      call. = FALSE
+    )
   }
-  features <- features.keep
-  features <- features[!is.na(x = features)]
-  features.use <- features[features %in% rownames(data.use)]
-  if (!isTRUE(all.equal(features, features.use))) {
-    missing_features <- setdiff(features, features.use)
-    if (length(missing_features) > 0) {
-      warning_message <- paste("The following features were not available: ",
-        paste(missing_features, collapse = ", "),
-        ".",
-        sep = ""
-      )
-      warning(warning_message, immediate. = TRUE)
-    }
+  if (length(x = features.zero) > 0 && isTRUE(x = verbose)) {
+    warning(
+      "The following ",
+      length(x = features.zero),
+      " features requested have zero variance;",
+      " running reduction without them: ",
+      paste(features.zero, collapse = ", "),
+      call. = FALSE,
+      immediate. = TRUE
+    )
   }
-  data.use <- data.use[features.use, ]
+  data.use <- data.use[features.keep, , drop = FALSE]
   return(data.use)
 }
 
@@ -270,10 +303,10 @@ PrepDR5 <- function(
 #' @rdname RunSVD
 #' @export
 #' @concept dimension_reduction
-#' @method RunSVD Assay5
+#' @method RunSVD StdAssay
 #' @examples
 #' RunSVD(atac_small[["peaks"]], features = rownames(atac_small))
-RunSVD.Assay5 <- function(
+RunSVD.StdAssay <- function(
   object,
   assay = NULL,
   layer = "data",
@@ -294,7 +327,6 @@ RunSVD.Assay5 <- function(
   reduction.data <- RunSVD(
     object = data.use,
     assay = assay,
-    features = features,
     pca = pca,
     n = n,
     reduction.key = reduction.key,
@@ -321,41 +353,7 @@ RunSVD.Assay <- function(
   verbose = TRUE,
   ...
 ) {
-  RunSVD.Assay5(
-    object = object,
-    assay = assay,
-    features = features,
-    layer = layer,
-    n = n,
-    pca = pca,
-    reduction.key = reduction.key,
-    scale.max = scale.max,
-    verbose = verbose,
-    ...
-  )
-}
-
-#' @param features Which features to use. If NULL, use variable features
-#'
-#' @rdname RunSVD
-#' @export
-#' @concept dimension_reduction
-#' @method RunSVD StdAssay
-#' @examples
-#' RunSVD(atac_small[["peaks"]], features = rownames(atac_small))
-RunSVD.StdAssay <- function(
-  object,
-  assay = NULL,
-  layer = "data",
-  features = NULL,
-  pca = FALSE,
-  n = 50,
-  reduction.key = ifelse(pca, "PCA_", "LSI_"),
-  scale.max = NULL,
-  verbose = TRUE,
-  ...
-) {
-  RunSVD.Assay5(
+  RunSVD.StdAssay(
     object = object,
     assay = assay,
     features = features,

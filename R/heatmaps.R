@@ -6,7 +6,10 @@ NULL
 #' set of genomic ranges to quantify
 #' @param assay Name of assay to use. If NULL, use the default assay
 #' @param group.by Grouping variable to use when aggregating data across cells.
-#' If NULL, use the active cell identities
+#' If NULL, use the active cell identities. For a [ChromatinAssay5-class] or
+#' list of Fragment objects, a vector of groups named by cell (required for
+#' Fragment objects). If NULL for a [ChromatinAssay5-class], all cells form a
+#' single group, "all"
 #' @param idents Cell identities to include. If NULL, include all identities
 #' @param upstream Number of bases to extend regions upstream
 #' @param downstream Number of bases to extend regions downstream
@@ -36,6 +39,9 @@ RegionMatrix.Seurat <- function(
     group.by = group.by,
     idents = idents
   )
+  # the assay can contain fewer cells than the object (eg multimodal objects)
+  assay.cells <- colnames(x = object[[assay]])
+  obj.groups <- obj.groups[names(x = obj.groups) %in% assay.cells]
   mat <- RegionMatrix(
     object = object[[assay]],
     regions = regions,
@@ -64,6 +70,10 @@ RegionMatrix.ChromatinAssay5 <- function(
   verbose = TRUE,
   ...
 ) {
+  if (is.null(x = group.by)) {
+    group.by <- factor(x = rep(x = "all", times = ncol(x = object)))
+    names(x = group.by) <- colnames(x = object)
+  }
   # check that group.by is expected format
   if (!all(names(x = group.by) %in% colnames(x = object))) {
     stop("Incorrect cell grouping information supplied")
@@ -123,6 +133,13 @@ RegionMatrix.default <- function(
   if (!all(all.valid)) {
     stop("Must supply a list of Fragment objects")
   }
+  # Fragment objects have no fixed set of cells to aggregate over
+  if (is.null(x = group.by)) {
+    stop(
+      "group.by must be supplied as a vector of group identities named by ",
+      "cell when using a list of Fragment objects"
+    )
+  }
 
   # get center of region. Each window spans upstream + downstream + 1 bases
   # around the center, oriented 5' to 3' on the region strand
@@ -180,13 +197,18 @@ RegionMatrix.default <- function(
         x = seqlevels(x = query), seqmap = seqmap, to = "file"
       )
       frags <- scanTabix(file = tabix.file, param = query)
-      res <- TabixOutputToDataFrame(
-        reads = frags, record.ident = TRUE
-      )
+      res <- TabixOutputToDataFrame(reads = frags)
       if (nrow(x = res) > 0) {
         # map file barcodes to object cell names, then to groups. Fragments
         # from cells outside group.by are dropped
-        obj.cells <- names(x = cellnames)[fmatch(x = res$cell, table = cellnames)]
+        # without a cell map, the file barcodes are the cell names
+        if (is.null(x = cellnames)) {
+          obj.cells <- res$cell
+        } else {
+          obj.cells <- names(x = cellnames)[
+            fmatch(x = res$cell, table = cellnames)
+          ]
+        }
         groups <- as.character(x = group.by[obj.cells])
         keep <- !is.na(x = groups)
         res <- res[keep, , drop = FALSE]
@@ -216,9 +238,18 @@ RegionMatrix.default <- function(
 
   # build one sparse matrix per group, summing repeated insertions
   triplets <- do.call(what = rbind, args = triplets)
+  # split once rather than scanning every triplet for each group
+  if (is.null(x = triplets)) {
+    group.rows <- list()
+  } else {
+    group.rows <- split(
+      x = seq_len(length.out = nrow(x = triplets)),
+      f = triplets$group
+    )
+  }
   matlist <- list()
   for (grp in unique.groups) {
-    use <- if (is.null(x = triplets)) integer(0) else which(triplets$group == grp)
+    use <- group.rows[[grp]] %||% integer(0)
     matlist[[grp]] <- sparseMatrix(
       i = triplets$row[use],
       j = triplets$col[use],
@@ -231,8 +262,7 @@ RegionMatrix.default <- function(
   cells.per.group <- table(group.by, useNA = "always")
   lut <- as.vector(x = cells.per.group)
   names(x = lut) <- names(x = cells.per.group)
-  
-  
+
   # store upstream and downstream parameters
   params <- list(
     "upstream" = upstream,

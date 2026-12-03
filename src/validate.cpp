@@ -12,20 +12,23 @@
 bool validateCells(
     std::string fragments,
     std::vector<std::string> cells,
-    std::size_t find_n,
-    std::size_t max_lines = 0,
+    double find_n,
+    double max_lines = 0,
     bool verbose = true
 ) {
-  // opening gzipped compressed stream
-  signac::FragmentReader reader(fragments, 4096);
+  const size_t find_n_n = signac::as_count(find_n, "find_n");
 
   // determine if we read the whole file or the first n lines
+  const size_t max_lines_n = signac::as_count(max_lines, "max_lines", true);
   bool read_part {false};
-  if (max_lines > 0) {
+  if (max_lines_n > 0) {
     read_part = true;
   }
 
-  size_t line_counter {1};
+  // opening gzipped compressed stream
+  signac::FragmentReader reader(fragments, 4096, false);
+
+  size_t line_counter {0};
   size_t total_seen {0};
 
   // Hash Map storing the barcodes to look for
@@ -59,13 +62,13 @@ bool validateCells(
       total_seen++;
     }
 
-    if (total_seen >= find_n) {
+    if (total_seen >= find_n_n) {
       return(true);
     }
 
     line_counter += 1;
     if (read_part) {
-      if (line_counter > max_lines) {
+      if (line_counter >= max_lines_n) {
         return(false);
       }
     }

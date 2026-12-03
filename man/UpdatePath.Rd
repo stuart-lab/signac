@@ -12,7 +12,9 @@ UpdatePath(object, new.path, new.index.path = NULL, verbose = TRUE)
 \item{new.path}{Path to the fragment file.}
 
 \item{new.index.path}{Path to the fragment file index. If NULL, the index is
-assumed to be in the same directory as the fragment file.}
+assumed to be in the same directory as the fragment file (for a remote
+file, \verb{<new.path>.tbi}). To update only the index path, pass the current
+path as \code{new.path}.}
 
 \item{verbose}{Display messages.}
 }
@@ -21,5 +23,7 @@ Change the path to a fragment file store in a \link[=Fragment2-class]{Fragment2}
 object. Path must be to the same file that was used to create the fragment
 object. An MD5 hash will be computed using the new path and compared to the
 hash stored in the Fragment object to verify that the files are the same.
+If the object stores no hash (for example, it was created from a remote
+file), a warning is given and the hash of the new files is stored.
 }
 \concept{fragments}

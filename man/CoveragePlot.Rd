@@ -81,8 +81,8 @@ on a single track with transparancy applied.}
 
 \item{assay.scale}{Scaling to apply to data from different assays. Can be:
 \itemize{
-\item common: plot all assays on a common scale (default)
-\item separate: plot each assay on a separate scale ranging from zero to the
+\item "common": plot all assays on a common scale (default)
+\item "separate": plot each assay on a separate scale ranging from zero to the
 maximum value for that assay within the plotted region
 }}
 
@@ -124,8 +124,8 @@ use for each region.}
 
 \item{links}{Character vector containing the keys of link information present
 in the assay to display. Default is "linkpeaks" which is the default key for
-peak-gene links stored using the \code{\link[=LinkPeaks]{LinkPeaks()}} function. If \code{NULL}, links
-will not be displayed.}
+peak-gene links stored using the \code{\link[=LinkPeaks]{LinkPeaks()}} function. If \code{NULL} or
+\code{FALSE}, links will not be displayed. \code{TRUE} is the same as "linkpeaks".}
 
 \item{tile}{Display per-cell fragment information in sliding windows. If
 plotting multi-assay data, only the first assay is shown in the tile plot.}
@@ -159,15 +159,17 @@ cells by. Default is the current cell identities}
 grouping by "celltype" and splitting by "batch" will create separate tracks
 for each combination of celltype and batch.}
 
-\item{window}{Smoothing window size}
+\item{window}{Smoothing window size. Use \code{NA} or \code{NULL} for no smoothing.
+The window is limited to half the width of the region.}
 
 \item{extend.upstream}{Number of bases to extend the region upstream.}
 
 \item{extend.downstream}{Number of bases to extend the region downstream.}
 
 \item{scale.factor}{Scaling factor for track height. If NULL (default),
-use the median group scaling factor determined by total number of fragments
-sequences in each group.}
+use the median group scaling factor determined by the total number of counts
+(\code{nCount_} metadata column for the assay) in each group, using only the
+cells included in the plot.}
 
 \item{ymax}{Maximum value for Y axis. Can be one of:
 \itemize{
@@ -177,7 +179,10 @@ set the maximum value to 95\% of the maximum value in the data). This can
 help remove the effect of extreme values that may otherwise distort the
 scale.
 \item numeric: manually define a Y-axis limit
-}}
+}
+
+A \code{qXX} value is also applied to each bigWig track, relative to that
+track's own data. A numeric value applies to the coverage track only.}
 
 \item{cells}{Which cells to plot. Default all cells}
 
@@ -201,8 +206,8 @@ to a GWAS-SSF file on-disk or a dataframe in the GWAS-SSF format.}
 \item{gwas.ld.file}{Path to LD data file for coloring GWAS points by \eqn{r^2}.
 Optional.}
 
-\item{gwas.ld.lead.snp}{Lead SNP for LD calculations.
-Required if gwas.ld.file provided.}
+\item{gwas.ld.lead.snp}{Lead variant to highlight in the GWAS track, as a
+variant ID or base-pair position. See \code{\link[=GWASTrack]{GWASTrack()}}.}
 
 \item{gwas.credset.file}{Path to fine-mapping credible sets file. Optional.}
 
@@ -217,7 +222,8 @@ the plot. Either a dataframe with one row per variant (see \code{\link[=AVITrack
 and \code{\link[=LoadAVIFromAtlas]{LoadAVIFromAtlas()}}) or \code{TRUE} to query the AlphaGenome Atlas API for
 the plotted region. \code{NULL} or \code{FALSE} disables the track. The AlphaGenome
 Atlas covers hg38 only: if the genome of the gene annotations stored in
-the assay (\code{genome(Annotation(object))}) is set to a different build, the
+the assay (\code{genome(Annotation(object))}, or the genome of the assay ranges
+if the assay has no gene annotations) is set to a different build, the
 track is skipped with a warning.}
 
 \item{avi.features}{AVI SHAP features to plot, given as feature column

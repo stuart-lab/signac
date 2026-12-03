@@ -28,7 +28,7 @@ row to be retained. If NULL, don't set any limit.}
 the column to be retained. If NULL, don't set any limit.}
 }
 \value{
-Returns a matrix
+Returns a matrix (sparse if \code{mat} is sparse)
 }
 \description{
 Subset the rows and columns of a matrix by removing

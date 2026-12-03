@@ -66,6 +66,29 @@ test_that("Jaccard computes a matrix between two matrices", {
   expect_equal(dim(res), c(10, 10))
 })
 
+test_that("Jaccard matches the pairwise definition, dense and sparse", {
+  set.seed(1)
+  X <- matrix(sample(c(0, 1), 60, replace = TRUE), nrow = 6)
+  Y <- matrix(sample(c(0, 1), 40, replace = TRUE), nrow = 4)
+  rownames(X) <- paste0("x", 1:6)
+  rownames(Y) <- paste0("y", 1:4)
+  expected <- matrix(data = 0, nrow = 6, ncol = 4, dimnames = list(
+    rownames(X), rownames(Y)
+  ))
+  for (i in 1:6) {
+    for (j in 1:4) {
+      expected[i, j] <- sum(X[i, ] & Y[j, ]) / sum(X[i, ] | Y[j, ])
+    }
+  }
+  expect_equal(object = Jaccard(x = X, y = Y), expected = expected)
+  res.sparse <- Jaccard(
+    x = as(object = X, Class = "dgCMatrix"),
+    y = as(object = Y, Class = "dgCMatrix")
+  )
+  expect_true(object = is.matrix(x = res.sparse))
+  expect_equal(object = res.sparse, expected = expected)
+})
+
 test_that("Jaccard warns on values > 1", {
   X <- matrix(sample(0:3, 100, replace = TRUE), 10, 10)
   Y <- matrix(sample(0:3, 100, replace = TRUE), 10, 10)
@@ -154,6 +177,35 @@ test_that("RunSVD with pca = TRUE works", {
   )
 })
 
+test_that("RunSVD with pca = TRUE accepts other Matrix classes", {
+  set.seed(1)
+  m <- matrix(rpois(n = 500, lambda = 2), nrow = 50, ncol = 10)
+  expected <- Embeddings(object = RunSVD(m, n = 5, pca = TRUE, verbose = FALSE))
+  inputs <- list(
+    dge = as(object = m, Class = "unpackedMatrix"),
+    dgR = as(object = as(object = m, Class = "dgCMatrix"), Class = "RsparseMatrix")
+  )
+  for (nm in names(x = inputs)) {
+    res <- RunSVD(inputs[[nm]], n = 5, pca = TRUE, verbose = FALSE)
+    expect_equal(
+      object = abs(x = Embeddings(object = res)),
+      expected = abs(x = expected),
+      tolerance = 1 / 1000,
+      info = nm
+    )
+  }
+})
+
+test_that("RunSVD with pca = TRUE errors when too few variable features remain", {
+  m3 <- matrix(
+    data = c(1, 1, 1, 1, 2, 2, 2, 2, 1, 2, 3, 4), nrow = 3, byrow = TRUE
+  )
+  expect_error(
+    suppressWarnings(RunSVD(m3, pca = TRUE, n = 1, verbose = FALSE)),
+    regexp = "non-zero variance remain"
+  )
+})
+
 test_that("RunSVD with scale.max clipping works", {
   set.seed(1)
   m <- matrix(rnorm(500), nrow = 50, ncol = 10)
@@ -172,6 +224,23 @@ test_that("RunSVD with scale.max clipping works", {
   expect_lte(max(abs(embeddings)), 0.5)
   # and clipping actually bit (some values were pushed to the bound)
   expect_equal(object = max(abs(embeddings)), expected = 0.5)
+})
+
+test_that("RunSVD applies scale.max to unscaled embeddings", {
+  m <- as.matrix(x = LayerData(object = atac_small[["peaks"]], layer = "data"))
+  # pca = TRUE does not scale the embeddings by default
+  res.unclipped <- suppressWarnings(
+    RunSVD(m, n = 5, pca = TRUE, verbose = FALSE)
+  )
+  expect_gt(max(abs(Embeddings(object = res.unclipped))), 1)
+  res <- suppressWarnings(
+    RunSVD(m, n = 5, pca = TRUE, scale.max = 1, verbose = FALSE)
+  )
+  expect_equal(object = max(abs(Embeddings(object = res))), expected = 1)
+  res <- RunSVD(
+    m, n = 5, scale.embeddings = FALSE, scale.max = 0.01, verbose = FALSE
+  )
+  expect_equal(object = max(abs(Embeddings(object = res))), expected = 0.01)
 })
 
 test_that("RunSVD on Seurat returns updated Seurat", {
@@ -248,3 +317,154 @@ test_that("RunSVD with pca = FALSE returns the left singular vectors", {
   )
 })
 
+test_that("RunSVD uses every cell of split layers", {
+  objs <- SplitLayerObjects()
+  joined <- suppressWarnings(RunTFIDF(object = objs$joined, verbose = FALSE))
+  split.obj <- joined
+  # split the TF-IDF layers, interleaving the cells
+  split.obj[["peaks"]] <- SplitAssayInterleaved(assay = joined[["peaks"]])
+  expect_length(
+    object = Layers(object = split.obj[["peaks"]], search = "data"), n = 2
+  )
+  features <- rownames(x = joined)
+  lsi.split <- RunSVD(
+    object = split.obj, features = features, n = 10, verbose = FALSE
+  )
+  lsi.joined <- RunSVD(
+    object = joined, features = features, n = 10, verbose = FALSE
+  )
+  expect_equal(
+    object = Embeddings(object = lsi.split[["lsi"]]),
+    expected = Embeddings(object = lsi.joined[["lsi"]])
+  )
+  expect_equal(
+    object = Loadings(object = lsi.split[["lsi"]]),
+    expected = Loadings(object = lsi.joined[["lsi"]])
+  )
+  # assay method
+  expect_equal(
+    object = Embeddings(object = RunSVD(
+      object = split.obj[["peaks"]], features = features, n = 10,
+      verbose = FALSE
+    )),
+    expected = Embeddings(object = RunSVD(
+      object = joined[["peaks"]], features = features, n = 10, verbose = FALSE
+    ))
+  )
+})
+
+test_that("PrepDR5 handles a single feature and reports missing features", {
+  assay <- atac_small[["peaks"]]
+  feature.var <- sparseMatrixStats::rowVars(
+    x = LayerData(object = assay, layer = "data")
+  )
+  variable <- rownames(x = assay)[feature.var > 0]
+  feature <- variable[1]
+  # a single feature is returned as a one-row matrix
+  data.use <- Signac:::PrepDR5(
+    object = assay, features = feature, layer = "data", verbose = FALSE
+  )
+  expect_equal(object = dim(x = data.use), expected = c(1L, ncol(x = assay)))
+  expect_identical(object = rownames(x = data.use), expected = feature)
+  # features absent from the layer are reported as missing, not as having
+  # zero variance
+  features <- c(variable[1:5], "not_a_feature")
+  expect_warning(
+    object = data.use <- Signac:::PrepDR5(
+      object = assay, features = features, layer = "data"
+    ),
+    regexp = "1 features requested are not present in the data layer"
+  )
+  expect_identical(object = rownames(x = data.use), expected = features[1:5])
+  expect_no_warning(
+    object = Signac:::PrepDR5(
+      object = assay, features = features, layer = "data", verbose = FALSE
+    )
+  )
+  # missing and zero-variance features are reported separately
+  counts <- LayerData(object = assay, layer = "counts")[variable, ]
+  counts[1, ] <- 1
+  assay5 <- CreateAssay5Object(counts = counts)
+  warns <- capture_warnings(
+    code = data.use <- Signac:::PrepDR5(
+      object = assay5, features = c(variable[1:5], "not_a_feature"),
+      layer = "counts"
+    )
+  )
+  expect_length(object = warns, n = 2)
+  expect_match(
+    object = warns[1],
+    regexp = "1 features requested are not present.*: not_a_feature$"
+  )
+  expect_match(
+    object = warns[2],
+    regexp = paste0(
+      "1 features requested have zero variance;.*: ", variable[1]
+    )
+  )
+  expect_identical(object = rownames(x = data.use), expected = variable[2:5])
+  expect_error(
+    object = Signac:::PrepDR5(
+      object = assay, features = "not_a_feature", layer = "data",
+      verbose = FALSE
+    ),
+    regexp = "None of the requested features are present"
+  )
+})
+
+test_that("PrepDR5 drops features with NA values", {
+  assay <- atac_small[["peaks"]]
+  feature.var <- sparseMatrixStats::rowVars(
+    x = LayerData(object = assay, layer = "data")
+  )
+  variable <- rownames(x = assay)[feature.var > 0][1:10]
+  data <- LayerData(object = assay, layer = "data")[variable, ]
+  data[1, 1] <- NA
+  assay5 <- CreateAssay5Object(data = data)
+  expect_warning(
+    object = data.use <- Signac:::PrepDR5(
+      object = assay5, features = variable, layer = "data"
+    ),
+    regexp = paste0("1 features requested contain missing or non-finite ",
+                    "values;.*: ", variable[1], "$")
+  )
+  expect_identical(object = rownames(x = data.use), expected = variable[-1])
+  expect_no_warning(
+    object = Signac:::PrepDR5(
+      object = assay5, features = variable, layer = "data", verbose = FALSE
+    )
+  )
+  lsi <- suppressWarnings(
+    RunSVD(object = assay5, features = variable, n = 3, verbose = FALSE)
+  )
+  expect_false(object = anyNA(x = Embeddings(object = lsi)))
+  expect_equal(object = rownames(x = Loadings(object = lsi)), variable[-1])
+})
+
+test_that("PrepDR5 drops features with non-finite values", {
+  assay <- atac_small[["peaks"]]
+  feature.var <- sparseMatrixStats::rowVars(
+    x = LayerData(object = assay, layer = "data")
+  )
+  variable <- rownames(x = assay)[feature.var > 0][1:10]
+  data <- LayerData(object = assay, layer = "data")[variable, ]
+  data[1, 1] <- Inf
+  data[2, 1] <- NaN
+  assay5 <- CreateAssay5Object(data = data)
+  expect_warning(
+    object = data.use <- Signac:::PrepDR5(
+      object = assay5, features = variable, layer = "data"
+    ),
+    regexp = "2 features requested contain missing or non-finite values"
+  )
+  expect_identical(object = rownames(x = data.use), expected = variable[-1:-2])
+  # when every feature is dropped the error names the cause
+  data[, 1] <- NA
+  assay5 <- CreateAssay5Object(data = data)
+  expect_error(
+    object = Signac:::PrepDR5(
+      object = assay5, features = variable, layer = "data", verbose = FALSE
+    ),
+    regexp = "\\(10 features contain missing or non-finite values\\)"
+  )
+})

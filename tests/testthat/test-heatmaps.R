@@ -365,3 +365,142 @@ test_that("RegionMatrix keeps column alignment for windows at the contig start",
     expect_equal(as.vector(m[1, ]), expected)
   }
 })
+
+test_that("RegionMatrix uses only assay cells in a multimodal object", {
+  obj <- setup_obj_frag()
+  regions <- head(granges(obj), 5)
+  # the chromatin assay holds fewer cells than the Seurat object
+  cells.atac <- colnames(obj)[1:50]
+  multi <- CreateSeuratObject(
+    counts = LayerData(obj, assay = "peaks", layer = "counts"),
+    assay = "RNA"
+  )
+  # SeuratObject warns that the new assay holds different cells
+  suppressWarnings(
+    multi[["peaks"]] <- subset(obj[["peaks"]], cells = cells.atac)
+  )
+  Idents(multi) <- Idents(obj)
+  rm <- RegionMatrix(
+    object = multi, regions = regions, assay = "peaks",
+    upstream = 100, downstream = 100, verbose = FALSE
+  )
+  expected <- table(Idents(obj)[cells.atac])
+  expect_equal(
+    as.vector(rm$parameters$cells[names(expected)]),
+    as.vector(expected)
+  )
+})
+
+test_that("RegionMatrix on an assay without group.by uses one group", {
+  obj <- setup_obj_frag()
+  regions <- head(granges(obj), 5)
+  rm.assay <- RegionMatrix(
+    object = obj[["peaks"]], regions = regions,
+    upstream = 100, downstream = 100, verbose = FALSE
+  )
+  expect_named(rm.assay$matrix, "all")
+  expect_equal(rm.assay$parameters$cells[["all"]], ncol(obj))
+  rm.obj <- RegionMatrix(
+    object = obj, regions = regions,
+    upstream = 100, downstream = 100, verbose = FALSE
+  )
+  expect_equal(
+    sum(rm.assay$matrix$all),
+    sum(sapply(rm.obj$matrix, sum))
+  )
+})
+
+test_that("RegionMatrix on a list of Fragment objects requires group.by", {
+  obj <- setup_obj_frag()
+  expect_error(
+    RegionMatrix(
+      object = Fragments(obj), regions = head(granges(obj), 5),
+      upstream = 100, downstream = 100, verbose = FALSE
+    ),
+    "group.by must be supplied"
+  )
+})
+
+test_that("RegionMatrix counts reads for a fragment object without cells", {
+  obj <- setup_obj_frag()
+  regions <- head(granges(obj), 5)
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  frags.nocells <- CreateFragmentObject(
+    path = fpath, tolerance = 0.5, verbose = FALSE
+  )
+  expect_null(GetFragmentData(frags.nocells, slot = "cells"))
+  groups <- Idents(obj)
+  rm.nocells <- RegionMatrix(
+    object = frags.nocells, regions = regions, group.by = groups,
+    upstream = 100, downstream = 100, verbose = FALSE
+  )
+  # file barcodes match the cell names, so counts match those with a cell map
+  rm.cells <- RegionMatrix(
+    object = obj, regions = regions,
+    upstream = 100, downstream = 100, verbose = FALSE
+  )
+  expect_gt(sum(sapply(rm.nocells$matrix, sum)), 0)
+  for (grp in names(rm.cells$matrix)) {
+    expect_equal(rm.nocells$matrix[[grp]], rm.cells$matrix[[grp]])
+  }
+})
+
+test_that("RegionHeatmap filters and orders regions on the plotted window", {
+  obj <- setup_obj_frag()
+  regions <- head(granges(obj), 20)
+  rm <- RegionMatrix(
+    object = obj, regions = regions,
+    upstream = 100, downstream = 100, verbose = FALSE
+  )
+  # counts within the central 21 bases (columns 91 to 111)
+  window.counts <- Reduce(`+`, lapply(rm$matrix, function(m) {
+    Matrix::rowSums(m[, 91:111, drop = FALSE])
+  }))
+  full.counts <- Reduce(`+`, lapply(rm$matrix, Matrix::rowSums))
+  # some regions have counts in the flanks but none in the window
+  expect_gt(sum(full.counts >= 1), sum(window.counts >= 1))
+  p <- RegionHeatmap(
+    object = rm, upstream = 10, downstream = 10, window = 1, min.counts = 1,
+    max.cutoff = NA
+  )
+  expect_equal(
+    length(unique(p[[1]]$data$name)),
+    sum(window.counts >= 1)
+  )
+})
+
+test_that("RegionHeatmap and RegionPlot check window, counts and group.order", {
+  obj <- setup_obj_frag()
+  rm <- RegionMatrix(
+    object = obj, regions = head(granges(obj), 5),
+    upstream = 100, downstream = 100, verbose = FALSE
+  )
+  expect_error(
+    RegionHeatmap(object = rm, min.counts = 1e6),
+    regexp = "No regions have at least min.counts"
+  )
+  expect_error(
+    RegionHeatmap(object = rm, window = 500),
+    regexp = "window must be a single number between 1"
+  )
+  expect_error(
+    RegionPlot(object = rm, window = 500),
+    regexp = "window must be a single number between 1"
+  )
+  # a mistyped group is not turned into NA
+  groups <- names(rm$matrix)
+  bad.order <- c(groups[[1]], "not_a_group")
+  expect_warning(
+    p <- RegionHeatmap(object = rm, group.order = bad.order),
+    regexp = "group.order must contain each group exactly once"
+  )
+  expect_false(anyNA(p[[1]]$data$group))
+  expect_warning(
+    p <- RegionPlot(object = rm, group.order = bad.order),
+    regexp = "group.order must contain each group exactly once"
+  )
+  expect_false(anyNA(p$data$group))
+  # a valid order is applied
+  p <- RegionHeatmap(object = rm, group.order = rev(groups))
+  expect_equal(levels(p[[1]]$data$group), rev(groups))
+})

@@ -383,3 +383,242 @@ test_that("ExportBigwig warns when no group meets minCells", {
   )
   expect_length(object = res, n = 0)
 })
+
+# atac_small with fragments for the peaks assay, and a column of two groups
+BigwigTestObject <- function() {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  obj <- atac_small
+  Fragments(obj) <- CreateFragmentObject(
+    path = fpath, cells = colnames(x = obj),
+    verbose = FALSE, validate.fragments = FALSE
+  )
+  obj$bw_group <- rep(x = c("g1", "g2"), length.out = ncol(x = obj))
+  return(obj)
+}
+
+# export to a fresh directory and return the bigwig scores
+ExportScores <- function(object, label, ...) {
+  outdir <- file.path(tempdir(), paste0("ExportBigwig_", label))
+  bdir <- file.path(tempdir(), paste0("ExportBigwig_bed_", label))
+  unlink(x = c(outdir, bdir), recursive = TRUE)
+  withr::defer(
+    expr = unlink(x = c(outdir, bdir), recursive = TRUE),
+    envir = parent.frame()
+  )
+  files <- ExportBigwig(
+    object = object, group.by = "bw_group", outdir = outdir,
+    temp.dir = bdir, verbose = FALSE, ...
+  )
+  files <- sort(x = unlist(x = files))
+  scores <- lapply(X = files, FUN = function(f) {
+    bw <- rtracklayer::import.bw(con = f)
+    return(list(
+      ranges = as.character(x = granges(x = bw)),
+      score = bw$score,
+      seqlengths = seqlengths(x = bw)
+    ))
+  })
+  names(x = scores) <- basename(path = files)
+  return(scores)
+}
+
+test_that("ExportBigwig reads fragments from the requested assay", {
+  skip_if_not_installed("rtracklayer")
+  obj <- BigwigTestObject()
+  expected <- ExportScores(
+    object = obj, label = "default", seqlengths = c("chr1" = 1e6)
+  )
+  SeuratObject::DefaultAssay(object = obj) <- "RNA"
+  observed <- ExportScores(
+    object = obj, label = "assay", assay = "peaks",
+    seqlengths = c("chr1" = 1e6)
+  )
+  expect_identical(object = observed, expected = expected)
+  expect_error(
+    object = ExportBigwig(
+      object = obj, seqlengths = c("chr1" = 1e6), verbose = FALSE
+    ),
+    regexp = "not a ChromatinAssay5"
+  )
+})
+
+test_that("ExportBigwig takes chromosome lengths from the requested assay", {
+  skip_if_not_installed("rtracklayer")
+  obj <- BigwigTestObject()
+  ranges <- granges(x = obj[["peaks"]])
+  lengths <- rep(x = 1e6, times = length(x = seqlevels(x = ranges)))
+  names(x = lengths) <- seqlevels(x = ranges)
+  Seqinfo::seqlengths(x = ranges) <- lengths
+  obj[["peaks"]] <- SetAssayData(
+    object = obj[["peaks"]], layer = "ranges", new.data = ranges
+  )
+  SeuratObject::DefaultAssay(object = obj) <- "RNA"
+  observed <- ExportScores(
+    object = obj, label = "seqlengths", assay = "peaks", chromosome = "chr1"
+  )
+  expect_length(object = observed, n = 2)
+  expect_equal(
+    object = unname(obj = observed[[1]]$seqlengths), expected = 1e6
+  )
+})
+
+test_that("ExportBigwig counts only the cells in the assay", {
+  skip_if_not_installed("rtracklayer")
+  obj <- BigwigTestObject()
+  cells <- colnames(x = obj)[1:60]
+  expected <- ExportScores(
+    object = obj[, cells], label = "subset", normMethod = "ncells",
+    seqlengths = c("chr1" = 1e6)
+  )
+  # the RNA assay has every cell and the peaks assay only 60 of them
+  SeuratObject::DefaultAssay(object = obj) <- "RNA"
+  suppressWarnings(
+    expr = obj[["peaks"]] <- subset(x = obj[["peaks"]], cells = cells)
+  )
+  observed <- ExportScores(
+    object = obj, label = "fewer", assay = "peaks", normMethod = "ncells",
+    seqlengths = c("chr1" = 1e6)
+  )
+  expect_identical(object = observed, expected = expected)
+})
+
+# fragment file with "chr1" renamed to "1", mapped back to "chr1" through the
+# Fragment2 seqlevels slot
+RenamedBigwigTestObject <- function() {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  d <- read.table(gzfile(fpath), sep = "\t")
+  d$V1 <- sub(pattern = "^chr", replacement = "", x = d$V1)
+  tsv <- tempfile(fileext = ".tsv")
+  write.table(
+    d, tsv, sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE
+  )
+  gz <- tempfile(fileext = ".tsv.gz")
+  Rsamtools::bgzip(file = tsv, dest = gz, overwrite = TRUE)
+  invisible(Rsamtools::indexTabix(file = gz, format = "bed"))
+  obj <- BigwigTestObject()
+  Fragments(obj) <- NULL
+  Fragments(obj) <- CreateFragmentObject(
+    path = gz, cells = colnames(x = obj), verbose = FALSE,
+    validate.fragments = FALSE, seqlevels = c(chr1 = "1")
+  )
+  return(obj)
+}
+
+test_that("ExportBigwig applies the Fragment2 seqlevels mapping", {
+  skip_if_not_installed("rtracklayer")
+  expected <- ExportScores(
+    object = BigwigTestObject(), label = "chr_original",
+    seqlengths = c("chr1" = 1e6)
+  )
+  observed <- ExportScores(
+    object = RenamedBigwigTestObject(), label = "chr_renamed",
+    seqlengths = c("chr1" = 1e6)
+  )
+  expect_true(all(vapply(
+    X = expected, FUN = function(x) any(x$score > 0), FUN.VALUE = logical(1)
+  )))
+  expect_identical(object = observed, expected = expected)
+  # a named fragment list must not change the mapping
+  named <- RenamedBigwigTestObject()
+  frag <- Fragments(object = named)[[1]]
+  Fragments(object = named) <- NULL
+  named <- SetAssayData(
+    object = named, assay = "peaks", layer = "fragments",
+    new.data = list(sample1 = frag)
+  )
+  expect_equal(object = names(x = Fragments(object = named)), "sample1")
+  observed <- ExportScores(
+    object = named, label = "chr_named", seqlengths = c("chr1" = 1e6)
+  )
+  expect_identical(object = observed, expected = expected)
+})
+
+test_that("CombineSeqmaps merges and checks fragment seqlevels mappings", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  f1 <- CreateFragmentObject(
+    path = fpath, verbose = FALSE, seqlevels = c(chr1 = "1")
+  )
+  f2 <- CreateFragmentObject(path = fpath, verbose = FALSE)
+  expect_null(object = Signac:::CombineSeqmaps(fragments = list(f2)))
+  expect_equal(
+    object = Signac:::CombineSeqmaps(fragments = list(f1, f2, f1)),
+    expected = c(chr1 = "1")
+  )
+  expect_equal(
+    object = Signac:::CombineSeqmaps(fragments = list(s1 = f1, s2 = f2)),
+    expected = c(chr1 = "1")
+  )
+  f3 <- CreateFragmentObject(
+    path = fpath, verbose = FALSE, seqlevels = c(chr2 = "1")
+  )
+  expect_error(
+    object = Signac:::CombineSeqmaps(fragments = list(f1, f3)),
+    regexp = "same sequence name"
+  )
+})
+
+test_that("ExportBigwig skips groups with no split bed file", {
+  skip_if_not_installed("rtracklayer")
+  obj <- BigwigTestObject()
+  # SplitFragments skips remote fragment files, so no bed file is written
+  frag <- Fragments(object = obj)[[1]]
+  slot(object = frag, name = "file.path") <- "http://example.com/f.tsv.gz"
+  slot(object = obj[["peaks"]], name = "fragments") <- list(frag)
+  outdir <- file.path(tempdir(), "ExportBigwig_skipped")
+  unlink(x = outdir, recursive = TRUE)
+  withr::defer(expr = unlink(x = outdir, recursive = TRUE))
+  expect_warning(
+    object = files <- ExportBigwig(
+      object = obj, group.by = "bw_group", seqlengths = c("chr1" = 1e6),
+      outdir = outdir, temp.dir = file.path(outdir, "bed"), verbose = FALSE
+    ),
+    regexp = "No fragments were written for group g1"
+  )
+  expect_length(object = files, n = 0)
+})
+
+test_that("ExportBigwig errors on zero or missing metadata totals", {
+  skip_if_not_installed("rtracklayer")
+  obj <- BigwigTestObject()
+  outdir <- file.path(tempdir(), "ExportBigwig_badnorm")
+  unlink(x = outdir, recursive = TRUE)
+  withr::defer(expr = unlink(x = outdir, recursive = TRUE))
+  obj$depth <- 1
+  obj$depth[obj$bw_group == "g2"] <- 0
+  expect_error(
+    object = ExportBigwig(
+      object = obj, group.by = "bw_group", normMethod = "depth",
+      seqlengths = c("chr1" = 1e6), outdir = outdir, verbose = FALSE
+    ),
+    regexp = "zero or not finite .*: g2$"
+  )
+  obj$depth <- 1
+  obj$depth[1] <- NA
+  expect_error(
+    object = ExportBigwig(
+      object = obj, group.by = "bw_group", normMethod = "depth",
+      seqlengths = c("chr1" = 1e6), outdir = outdir, verbose = FALSE
+    ),
+    regexp = "zero or not finite .*: g1$"
+  )
+  # nothing was written before the error
+  expect_length(object = list.files(path = outdir, pattern = "[.]bw$"), n = 0)
+})
+
+test_that("ExportBigwig removes the split bed files when it errors", {
+  skip_if_not_installed("rtracklayer")
+  obj <- BigwigTestObject()
+  outdir <- file.path(tempdir(), "ExportBigwig_onexit")
+  bdir <- file.path(tempdir(), "ExportBigwig_onexit_bed")
+  unlink(x = c(outdir, bdir), recursive = TRUE)
+  withr::defer(expr = unlink(x = c(outdir, bdir), recursive = TRUE))
+  # an invalid tileSize makes the tiling fail after the fragments are split
+  expect_error(
+    object = ExportBigwig(
+      object = obj, group.by = "bw_group", tileSize = -1,
+      seqlengths = c("chr1" = 1e6), outdir = outdir, temp.dir = bdir,
+      verbose = FALSE
+    )
+  )
+  expect_length(object = list.files(path = bdir, pattern = "[.]bed$"), n = 0)
+})

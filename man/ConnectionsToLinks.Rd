@@ -10,17 +10,17 @@ ConnectionsToLinks(conns, ccans = NULL, threshold = 0)
 \item{conns}{A dataframe containing co-accessible elements. This would
 usually be the output of \code{run_cicero} or
 \code{assemble_connections}. Specifically, this should be a
-dataframe where the first column contains the genomic coordinates of the
-first element in the linked pair of elements, with chromosome, start, end
-coordinates separated by "-" characters. The second column should be the
-second element in the linked pair, formatted in the same way as the first
-column. A third column should contain the co-accessibility scores.}
+dataframe with \code{Peak1} and \code{Peak2} columns containing the genomic
+coordinates of the two linked elements, and a \code{coaccess} column containing
+the co-accessibility scores. Coordinates can be given as \code{chr:start-end},
+\code{chr-start-end} or \code{chr_start_end} (the format used by Cicero).
+Chromosome names containing \code{-} or \verb{_} are supported.}
 
 \item{ccans}{This is optional, but if supplied should be a dataframe
 containing the cis-co-accessibility network (CCAN) information generated
 by \code{generate_ccans}. Specifically, this should be a
-dataframe containing the name of the peak in the first column, and the
-CCAN that it belongs to in the second column.}
+dataframe with a \code{Peak} column containing the name of the peak, formatted
+as in \code{conns}, and a \code{CCAN} column containing the CCAN that it belongs to.}
 
 \item{threshold}{Threshold for retaining a coaccessible site. Links with
 a value less than or equal to this threshold will be discarded.}

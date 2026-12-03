@@ -2,9 +2,28 @@
 #'
 NULL
 
-# find macs3 & check if macs3 is executable
-macs3_pathcheck <- function(macs3.path, mode) {
+# check the macs3 mode and that the other settings are valid for it
+macs3_modecheck <- function(mode, broad = FALSE) {
+  if (!mode %in% c("callpeak", "hmmratac")) {
+    stop("Invalid macs3 command, choose between `callpeak` or `hmmratac`")
+  }
+  if (mode == "hmmratac" && isTRUE(x = broad)) {
+    stop("broad = TRUE is not supported with mode = \"hmmratac\"")
+  }
+}
+
+# Minimum MACS3 version required by CallPeaks
+MACS3_MIN_VERSION <- "3.1.0"
+
+# macs3 paths that passed the version check. Each CallPeaks method checks the
+# path, so this avoids running `macs3 --version` repeatedly
+macs3.version.cache <- new.env(parent = emptyenv())
+
+# find macs3, check that it is executable and recent enough
+macs3_pathcheck <- function(macs3.path) {
   macs3.path <- macs3.path %||% unname(obj = Sys.which(names = "macs3"))
+  # expand ~, as the path is quoted for the shell
+  macs3.path <- path.expand(path = macs3.path)
   if (nchar(x = macs3.path) == 0) {
     stop(
       "MACS3 not found. Please install MACS3: ",
@@ -19,17 +38,27 @@ macs3_pathcheck <- function(macs3.path, mode) {
     stop("MACS3 exists but is not executable")
   }
 
-  if (mode == "hmmratac") {
-    version <- system2(
-      command = macs3.path, args = "--version", stdout = TRUE, stderr = TRUE
+  if (!isTRUE(x = macs3.version.cache[[macs3.path]])) {
+    # `macs3 --version` prints "macs3 <version>"
+    version <- paste(
+      suppressWarnings(expr = system2(
+        command = macs3.path, args = "--version", stdout = TRUE, stderr = TRUE
+      )),
+      collapse = " "
     )
-    version_n <- gsub(".*macs3 ", "", version)
-    if (package_version(version_n) < "3.0.4") {
+    version <- regmatches(
+      x = version, m = regexpr(pattern = "[0-9]+(\\.[0-9]+)+", text = version)
+    )
+    if (length(x = version) == 0 ||
+          package_version(x = version) < MACS3_MIN_VERSION) {
       stop(
-        "hmmratac mode requires macs3 >= 3.0.4. ",
-        "Please upgrade your macs3 installation or use `callpeak` mode."
+        "CallPeaks requires MACS3 >= ", MACS3_MIN_VERSION, " (found ",
+        if (length(x = version) == 0) "unknown version" else version,
+        "). Please upgrade MACS3: pip install --upgrade macs3"
       )
     }
+    # only a passing check is cached, so an upgrade is picked up
+    assign(x = macs3.path, value = TRUE, envir = macs3.version.cache)
   }
 
   return(macs3.path)
@@ -40,11 +69,7 @@ macs3_pathcheck <- function(macs3.path, mode) {
 #' @importFrom S4Vectors unstrsplit
 CombinePeaks <- function(grlist) {
   # combine peaks and reduce, maintaining ident information
-  if (is(object = grlist, class2 = "GRangesList")) {
-    gr.combined <- unlist(x = grlist)
-  } else {
-    gr.combined <- do.call(c, grlist)
-  }
+  gr.combined <- do.call(c, grlist)
   gr <- reduce(x = gr.combined, with.revmap = TRUE)
   ids_char <- as.character(x = gr.combined$ident)
   ids_list <- extractList(x = ids_char, i = gr$revmap)
@@ -80,10 +105,13 @@ CombinePeaks <- function(grlist) {
 #' @param combine.peaks Controls whether peak calls from different groups of
 #' cells are combined using [GenomicRanges::reduce()] when calling peaks for
 #' different groups of cells (`group.by` parameter). If `FALSE`, a list of
-#' [GenomicRanges::GRanges] object will be returned. Note that metadata fields
+#' [GenomicRanges::GRanges] objects will be returned, with one element per
+#' group of cells and fragment file, and the group stored in the `ident`
+#' metadata column. Note that metadata fields
 #' such as the p-value, q-value, and fold-change information for each peak will
 #' be lost if combining peaks.
-#' @param broad Call broad peaks (`--broad` parameter for MACS).
+#' @param broad Call broad peaks (`--broad` parameter for MACS). Not
+#' supported with `mode = "hmmratac"`.
 #' @param outdir Path for output files.
 #' @param cells Vector of cell barcodes to call peaks on. If `NULL`, use all
 #' cells present in the fragment files, unless `group.by` or `idents` is set.
@@ -102,7 +130,9 @@ CombinePeaks <- function(grlist) {
 #' match those of the called peaks (e.g. `chr1` vs `1`). If `NULL` (default), no
 #' clipping is performed.
 #' @param additional.args Additional arguments passed to MACS. This should be a
-#' single character string.
+#' single character string. Fragments are counted once (`--max-count 1`),
+#' ignoring the PCR duplicate count; pass `"--max-count 0"` to weight
+#' fragments by that count.
 #' @param name Name for output MACS files. This will also be placed in the
 #' `name` field in the GRanges output.
 #' @param cleanup Remove MACS output files.
@@ -141,15 +171,12 @@ CallPeaks.Seurat <- function(
   if (!dir.exists(paths = outdir)) {
     stop("Requested output directory does not exist")
   }
-  macs3.path <- macs3_pathcheck(macs3.path = macs3.path, mode = mode)
+  macs3_modecheck(mode = mode, broad = broad)
+  macs3.path <- macs3_pathcheck(macs3.path = macs3.path)
 
-  # check macs3 mode
-  if (!mode %in% c("callpeak", "hmmratac")) {
-    stop("Invalid macs3 command, choose between `callpeak` or `hmmratac`")
-  }
-
-  # check object assay
+  # pass only the assay to parallel workers, not the whole object
   assay <- assay %||% DefaultAssay(object = object)
+  assay.obj <- object[[assay]]
 
   # check group.by & idents
   if (is.null(x = group.by) && !is.null(x = idents)) {
@@ -165,8 +192,28 @@ CallPeaks.Seurat <- function(
       groups <- groups[names(x = groups) %in% cells]
     }
 
+    groups <- groups[!is.na(x = groups)]
+
     # iterate over cell groups and combine outputs
     unique_groups <- unique(x = groups)
+
+    # sanitise as in CallPeaks.default and make unique, so that groups such as
+    # "CD4 T" and "CD4_T" do not write to the same files
+    file_names <- gsub(pattern = " ", replacement = "_", x = unique_groups)
+    file_names <- gsub(
+      pattern = .Platform$file.sep, replacement = "_", x = file_names
+    )
+    file_names <- make.unique(names = file_names, sep = "_")
+    # CallPeaks.ChromatinAssay5 appends the fragment file index to the name,
+    # so "1" (file 11) and "11" (file 1) would still collide: in that case add
+    # a separator before the index
+    n.frag <- length(x = Fragments(object = assay.obj))
+    frag.names <- outer(
+      X = file_names, Y = seq_len(length.out = n.frag), FUN = paste0
+    )
+    if (anyDuplicated(x = as.vector(x = frag.names)) > 0) {
+      file_names <- paste0(file_names, "_")
+    }
 
     # check parallelization
     if (length(x = unique_groups) > 1) {
@@ -185,30 +232,22 @@ CallPeaks.Seurat <- function(
     }
 
     pk.all <- mylapply(
-      X = unique_groups,
-      FUN = function(x) {
-        gr <- CallPeaks(
-          object = object[[assay]],
-          cells = names(x = groups[groups == x]),
-          macs3.path = macs3.path,
-          combine.peaks = combine.peaks,
-          mode = mode,
-          outdir = outdir,
-          broad = broad,
-          genome = genome,
-          gsize = gsize,
-          seqlengths = seqlengths,
-          additional.args = additional.args,
-          name = x,
-          cleanup = cleanup,
-          verbose = FALSE
-        )
-        if (length(x = gr) == 0) {
-          return(NULL)
-        }
-        gr$ident <- x
-        gr
-      }
+      X = seq_along(along.with = unique_groups),
+      FUN = CallPeaksGroup,
+      idents = unique_groups,
+      file.names = file_names,
+      groups = groups,
+      assay.obj = assay.obj,
+      macs3.path = macs3.path,
+      combine.peaks = combine.peaks,
+      mode = mode,
+      outdir = outdir,
+      broad = broad,
+      genome = genome,
+      gsize = gsize,
+      seqlengths = seqlengths,
+      additional.args = additional.args,
+      cleanup = cleanup
     )
     pk.all <- Filter(f = Negate(f = is.null), x = pk.all)
     if (length(x = pk.all) == 0) {
@@ -217,11 +256,16 @@ CallPeaks.Seurat <- function(
     if (combine.peaks == TRUE) {
       peakcalls <- CombinePeaks(grlist = pk.all)
     } else {
-      peakcalls <- pk.all
+      peakcalls <- unlist(
+        x = lapply(X = pk.all, FUN = function(x) {
+          if (is(object = x, class2 = "GRanges")) list(x) else x
+        }),
+        recursive = FALSE
+      )
     }
   } else {
     peakcalls <- CallPeaks(
-      object = object[[assay]],
+      object = assay.obj,
       cells = cells,
       macs3.path = macs3.path,
       combine.peaks = combine.peaks,
@@ -265,7 +309,8 @@ CallPeaks.ChromatinAssay5 <- function(
   verbose = TRUE,
   ...
 ) {
-  macs3.path <- macs3_pathcheck(macs3.path = macs3.path, mode = mode)
+  macs3_modecheck(mode = mode, broad = broad)
+  macs3.path <- macs3_pathcheck(macs3.path = macs3.path)
   frags <- Fragments(object = object)
 
   if (is.null(x = cells)) {
@@ -361,16 +406,22 @@ CallPeaks.Fragment2 <- function(
   verbose = TRUE,
   ...
 ) {
-  macs3.path <- macs3_pathcheck(macs3.path = macs3.path, mode = mode)
+  macs3_modecheck(mode = mode, broad = broad)
+  macs3.path <- macs3_pathcheck(macs3.path = macs3.path)
 
   fpath <- GetFragmentData(object = object, slot = "file.path")
 
   # write cell barcodes file
   if (!is.null(x = cells)) {
     cell_barcodes <- GetFragmentData(object = object, slot = "cells")
-    cell_barcodes <- unname(
-      obj = cell_barcodes[names(x = cell_barcodes) %in% cells]
-    )
+    if (is.null(x = cell_barcodes)) {
+      # no cell map stored: cell names are the barcodes in the file
+      cell_barcodes <- unique(x = as.character(x = cells))
+    } else {
+      cell_barcodes <- unname(
+        obj = cell_barcodes[names(x = cell_barcodes) %in% cells]
+      )
+    }
     if (length(x = cell_barcodes) < 5) {
       warning("Insufficient cells present in fragment file: ", fpath)
       gr <- GRanges()
@@ -384,6 +435,10 @@ CallPeaks.Fragment2 <- function(
       pattern = .Platform$file.sep, replacement = "_", x = bc.name
     )
     barcodes <- file.path(outdir, paste0(bc.name, "_barcodes.txt"))
+    if (cleanup) {
+      # remove the barcode file even if peak calling fails
+      on.exit(expr = unlink(x = barcodes), add = TRUE)
+    }
     writeLines(text = cell_barcodes, con = barcodes)
   } else {
     barcodes <- NULL
@@ -434,7 +489,8 @@ CallPeaks.default <- function(
   if (!dir.exists(paths = outdir)) {
     stop("Requested output directory does not exist")
   }
-  macs3.path <- macs3_pathcheck(macs3.path = macs3.path, mode = mode)
+  macs3_modecheck(mode = mode, broad = broad)
+  macs3.path <- macs3_pathcheck(macs3.path = macs3.path)
 
   if (length(x = object) == 0 || any(nchar(x = object) == 0)) {
     stop("Empty path given for fragment file")
@@ -443,65 +499,49 @@ CallPeaks.default <- function(
   name <- gsub(pattern = " ", replacement = "_", x = name)
   name <- gsub(pattern = .Platform$file.sep, replacement = "_", x = name)
 
-  # check macs3 mode
-  if (!mode %in% c("callpeak", "hmmratac")) {
-    stop("Invalid macs3 command, choose between `callpeak` or `hmmratac`")
-  }
-
-  if (!is.null(x = gsize) && !is.na(x = gsize)) {
-    if (is.na(x = suppressWarnings(expr = as.numeric(x = gsize)))) {
-      stop("Requested non-numeric gsize value")
-    }
-    genome_string <- paste0(" --gsize ", gsize, " ")
-  } else if (!is.null(x = genome) && genome %in% c("hs", "mm", "ce", "dm")) {
-    genome_string <- paste0(" -g ", genome, " ")
-  } else {
-    stop(
-      "Invalid genome size, choose between `hs` (human, GRCh38)",
-      "`mm` (mice, GRCm38), `ce` (c elegans, WBcel235), ",
-      "`dm` (drosophila m, dm6) for MACS3 built-in genome size,",
-      " or manually set genome size with the gsize parameter"
+  if (mode == "hmmratac" && verbose) {
+    message(
+      "`hmmratac` mode selected. This will run slower than `callpeak` mode."
     )
   }
 
-  # broad setting
-  broad_string <- ifelse(test = broad, yes = " --broad ", no = "")
-
-  # add cell barcode
-  barcode_string <- ifelse(test = !is.null(x = barcodes),
-    yes = paste0(" --barcodes ", shQuote(string = barcodes)),
-    no = ""
+  # MACS output file to read, and output files to remove
+  narrow.cols <- c(
+    "chr", "start", "end", "name",
+    "score", "strand", "fold_change",
+    "neg_log10pvalue_summit", "neg_log10qvalue_summit",
+    "relative_summit_position"
   )
-
-  # object path
-  if (mode == "callpeak") {
-    object_string <- paste0(" -t ", paste(shQuote(object), collapse = " "))
-  } else if (mode == "hmmratac") {
-    object_string <- paste0(" -i ", shQuote(object))
-    genome_string <- " "
-    broad_string <- " "
-    if (verbose) {
-      message(paste0(
-        "`hmmratac` mode selected. This will run slower than `callpeak` mode."
-      ))
-    }
+  if (mode == "hmmratac") {
+    peak.suffix <- "_accessible_regions.narrowPeak"
+    col.names <- narrow.cols
+    files.to.remove <- c(peak.suffix, "_model.json", "_cutoff_analysis.tsv")
+  } else if (broad) {
+    peak.suffix <- "_peaks.broadPeak"
+    col.names <- narrow.cols[1:9]
+    files.to.remove <- c(peak.suffix, "_peaks.xls", "_peaks.gappedPeak")
   } else {
-    stop("Invalid macs3 mode")
+    peak.suffix <- "_peaks.narrowPeak"
+    col.names <- narrow.cols
+    files.to.remove <- c(peak.suffix, "_peaks.xls", "_summits.bed")
+  }
+  files.to.remove <- file.path(outdir, paste0(name, files.to.remove))
+  if (cleanup) {
+    # also removes the files if macs3 or reading fails
+    on.exit(expr = unlink(x = files.to.remove), add = TRUE)
   }
 
-  # macs3 command
-  cmd <- paste0(
-    macs3.path, " ",
-    mode,
-    object_string,
-    genome_string,
-    broad_string,
-    " -f FRAG ",
-    barcode_string,
-    " -n ", shQuote(string = as.character(x = name)),
-    " --outdir ", shQuote(outdir),
-    " ",
-    additional.args
+  cmd <- macs3_command(
+    macs3.path = macs3.path,
+    mode = mode,
+    object = object,
+    broad = broad,
+    barcodes = barcodes,
+    genome = genome,
+    gsize = gsize,
+    name = name,
+    outdir = outdir,
+    additional.args = additional.args
   )
 
   # call macs3. Capture stderr rather than discarding it, so that the reason
@@ -532,52 +572,13 @@ CallPeaks.default <- function(
     )
   }
 
-  if (broad) {
-    # read in broadpeak
-    df <- read.table(
-      file = paste0(outdir, .Platform$file.sep, name, "_peaks.broadPeak"),
-      col.names = c(
-        "chr", "start", "end", "name",
-        "score", "strand", "fold_change",
-        "neg_log10pvalue_summit", "neg_log10qvalue_summit"
-      )
-    )
-    files.to.remove <- paste0(
-      name,
-      c("_peaks.broadPeak", "_peaks.xls", "_peaks.gappedPeak")
-    )
-  } else if (mode == "hmmratac") {
-    # read in narrowpeak file
-    df <- read.table(
-      file = paste0(
-        outdir, .Platform$file.sep, name, "_accessible_regions.narrowPeak"
-      ),
-      col.names = c(
-        "chr", "start", "end", "name",
-        "score", "strand", "fold_change",
-        "neg_log10pvalue_summit", "neg_log10qvalue_summit",
-        "relative_summit_position"
-      )
-    )
-    files.to.remove <- paste0(
-      name,
-      c("_accessible_regions.narrowPeak", "_model.json", "_cutoff_analysis.tsv")
-    )
-  } else {
-    # read in narrowpeak file
-    df <- read.table(
-      file = paste0(outdir, .Platform$file.sep, name, "_peaks.narrowPeak"),
-      col.names = c(
-        "chr", "start", "end", "name",
-        "score", "strand", "fold_change",
-        "neg_log10pvalue_summit", "neg_log10qvalue_summit",
-        "relative_summit_position"
-      )
-    )
-    files.to.remove <- paste0(
-      name,
-      c("_peaks.narrowPeak", "_peaks.xls", "_summits.bed")
-    )
+  # an empty file gives a zero-row data.frame as col.names is supplied
+  df <- read.table(
+    file = file.path(outdir, paste0(name, peak.suffix)),
+    col.names = col.names
+  )
+  if (nrow(x = df) == 0) {
+    warning("No peaks were called by macs3 (name: ", name, ")", call. = FALSE)
   }
 
   gr <- makeGRangesFromDataFrame(
@@ -585,30 +586,112 @@ CallPeaks.default <- function(
   )
 
   # clip peaks that extend beyond chromosome boundaries
-  if (!is.null(x = seqlengths)) {
+  if (!is.null(x = seqlengths) && length(x = gr) > 0) {
     gr <- ClipPeaks(gr = gr, seqlengths = seqlengths, verbose = verbose)
-  }
-
-  if (cleanup) {
-    # remove macs3 files
-    files.to.remove <- paste0(outdir, .Platform$file.sep, files.to.remove)
-    for (i in files.to.remove) {
-      if (file.exists(i)) {
-        file.remove(i)
-      }
-    }
-    # remove barcode file
-    if (!is.null(barcodes)) {
-      if (file.exists(barcodes)) {
-        file.remove(barcodes)
-      }
-    }
   }
 
   return(gr)
 }
 
 ### Not exported ###
+
+# Call peaks for one group of cells (element i of idents) in CallPeaks.Seurat.
+# Not a closure, so parallel workers are not sent the Seurat object.
+# Returns NULL if no peaks were called.
+CallPeaksGroup <- function(i, idents, file.names, groups, assay.obj, ...) {
+  gr <- CallPeaks(
+    object = assay.obj,
+    cells = names(x = groups[groups == idents[[i]]]),
+    name = file.names[[i]],
+    verbose = FALSE,
+    ...
+  )
+  if (length(x = gr) == 0) {
+    return(NULL)
+  }
+  if (is(object = gr, class2 = "GRanges")) {
+    gr$ident <- idents[[i]]
+  } else {
+    # one GRanges per fragment file when combine.peaks = FALSE
+    gr <- lapply(X = gr, FUN = function(g) {
+      g$ident <- idents[[i]]
+      return(g)
+    })
+  }
+  return(gr)
+}
+
+# Build the macs3 shell command used by CallPeaks.default. Paths are quoted
+# for the shell; additional.args is appended unquoted.
+macs3_command <- function(
+  macs3.path,
+  mode,
+  object,
+  broad = FALSE,
+  barcodes = NULL,
+  genome = "hs",
+  gsize = NULL,
+  name = "macs3",
+  outdir = tempdir(),
+  additional.args = NULL
+) {
+  if (!is.null(x = gsize) && !is.na(x = gsize)) {
+    if (is.na(x = suppressWarnings(expr = as.numeric(x = gsize)))) {
+      stop("Requested non-numeric gsize value")
+    }
+    genome_string <- paste0(" --gsize ", gsize, " ")
+  } else if (!is.null(x = genome) && genome %in% c("hs", "mm", "ce", "dm")) {
+    genome_string <- paste0(" -g ", genome, " ")
+  } else {
+    stop(
+      "Invalid genome size, choose between `hs` (human, GRCh38)",
+      "`mm` (mice, GRCm38), `ce` (c elegans, WBcel235), ",
+      "`dm` (drosophila m, dm6) for MACS3 built-in genome size,",
+      " or manually set genome size with the gsize parameter"
+    )
+  }
+
+  # broad setting
+  broad_string <- ifelse(test = broad, yes = " --broad ", no = "")
+
+  # add cell barcode
+  barcode_string <- ifelse(test = !is.null(x = barcodes),
+    yes = paste0(" --barcodes ", shQuote(string = barcodes)),
+    no = ""
+  )
+
+  # object path
+  object_paths <- paste(shQuote(string = object), collapse = " ")
+  if (mode == "callpeak") {
+    object_string <- paste0(" -t ", object_paths)
+  } else if (mode == "hmmratac") {
+    object_string <- paste0(" -i ", object_paths)
+    genome_string <- " "
+    broad_string <- " "
+  }
+
+  # macs3 command
+  cmd <- paste0(
+    shQuote(string = path.expand(path = macs3.path)), " ",
+    mode,
+    object_string,
+    genome_string,
+    broad_string,
+    " -f FRAG ",
+    # ignore the PCR duplicate count (column 5). Placed before
+    # additional.args so that a user-supplied --max-count takes precedence
+    " --max-count 1 ",
+    barcode_string,
+    " -n ", shQuote(string = as.character(x = name)),
+    " --outdir ", shQuote(string = outdir),
+    " ",
+    paste(additional.args, collapse = " ")
+  )
+  if (length(x = cmd) != 1) {
+    stop("Failed to construct a single macs3 command")
+  }
+  return(cmd)
+}
 
 # Clip peaks that extend beyond chromosome boundaries
 #

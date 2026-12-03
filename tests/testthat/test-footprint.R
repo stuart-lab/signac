@@ -427,7 +427,7 @@ test_that("CutMatrix reads a seqname missing from an earlier fragment file", {
 
   region <- GRanges("chr2", IRanges(start = 1500, end = 3500))
   cm <- Signac:::CutMatrix(
-    object = obj, region = region, assay = "peaks", verbose = FALSE
+    object = obj, region = region, assay = "peaks"
   )
 
   # the chr2 fragments live in the second file only, so pruning the region
@@ -518,4 +518,204 @@ test_that("Expected insertions use the hexamer of the observed column's base", {
     bias = bias, reverse = TRUE, verbose = FALSE
   )
   expect_equal(expected.minus, rev(expected.plus))
+})
+
+# Chromosome boundaries --------------------------------------------------------
+
+test_that("DropOutOfBoundsRegions removes windows past the chromosome ends", {
+  chr.len <- GenomeInfoDb::seqlengths(genome)[["chr1"]]
+  regions <- GRanges(
+    seqnames = "chr1",
+    ranges = IRanges(start = c(100, 5000, chr.len - 100), width = 10),
+    strand = c("+", "+", "-")
+  )
+  expect_message(
+    kept <- Signac:::DropOutOfBoundsRegions(
+      regions = regions, genome = genome, upstream = 250, downstream = 250
+    ),
+    regexp = "Removing 2 regions"
+  )
+  expect_equal(start(kept), 5000)
+  # the hexamer padding is taken into account
+  edge <- GRanges("chr1", IRanges(start = 251, width = 10), strand = "+")
+  expect_length(
+    Signac:::DropOutOfBoundsRegions(
+      regions = edge, genome = genome, upstream = 250, downstream = 250,
+      verbose = FALSE
+    ),
+    1
+  )
+  expect_error(
+    Signac:::DropOutOfBoundsRegions(
+      regions = edge, genome = genome, upstream = 250, downstream = 250,
+      padding = c(3L, 2L), verbose = FALSE
+    ),
+    regexp = "far enough from the chromosome ends"
+  )
+})
+
+test_that("DropOutOfBoundsRegions errors informatively on empty input", {
+  expect_error(
+    Signac:::DropOutOfBoundsRegions(
+      regions = GRanges(), genome = genome, upstream = 250, downstream = 250,
+      verbose = FALSE
+    ),
+    regexp = "No regions to footprint"
+  )
+})
+
+test_that("Footprint skips motifs near chromosome ends", {
+  skip_if_not_installed("Biostrings")
+  chr.len <- GenomeInfoDb::seqlengths(genome)[["chr1"]]
+  regions <- GRanges(
+    seqnames = "chr1",
+    ranges = IRanges(start = c(100, 20001, 30001, chr.len - 20), width = 10),
+    strand = c("+", "+", "-", "-"),
+    seqinfo = seqinfo(genome)
+  )
+  hexamers <- names(Biostrings::oligonucleotideFrequency(
+    x = Biostrings::DNAString("A"), width = 6
+  ))
+  obj <- atac_small[["peaks"]]
+  Bias(obj) <- setNames(rep(1, length(hexamers)), hexamers)
+  for (expected in c(FALSE, TRUE)) {
+    expect_message(
+      fp <- Footprint(
+        object = obj, genome = genome, regions = regions, key = "edge",
+        compute.expected = expected, verbose = TRUE
+      ),
+      regexp = "Removing 2 regions"
+    )
+    agg <- RegionAggr(object = fp)[[1]]
+    expect_equal(length(agg@regions), 2)
+    expect_equal(ncol(agg@matrix), 10 + 250 + 250)
+    expect_length(agg@expected, 10 + 250 + 250)
+  }
+})
+
+test_that("FindExpectedInsertions errors on sequences of different widths", {
+  skip_if_not_installed("Biostrings")
+  seqs <- Biostrings::DNAStringSet(c("ACGTACGTAC", "ACGTACG"))
+  expect_error(
+    Signac:::FindExpectedInsertions(
+      dna.sequence = seqs, bias = c(AAAAAA = 1), verbose = FALSE
+    ),
+    regexp = "same width"
+  )
+})
+
+test_that("InsertionBias ignores insertions at the chromosome ends", {
+  skip_if_not_installed("Biostrings")
+  chr.len <- GenomeInfoDb::seqlengths(genome)[["chr1"]]
+  frags <- read.table(file = hexfrag.path, sep = "\t", comment.char = "#")
+  # fragments whose insertions lie within 3 bases of either end of chr1
+  edge <- data.frame(
+    V1 = "chr1", V2 = c(0L, chr.len - 50L), V3 = c(50L, chr.len),
+    V4 = frags$V4[[1]], V5 = 1L
+  )
+  frags <- rbind(frags[, 1:5], edge)
+  frags <- frags[order(frags$V1, frags$V2), ]
+  obj <- atac_small
+  Fragments(obj) <- NULL
+  Fragments(obj) <- CreateFragmentObject(
+    path = write_test_fragments(df = frags), cells = cells,
+    verbose = FALSE, tolerance = 0.5
+  )
+  biased <- InsertionBias(
+    object = obj, genome = genome,
+    region = paste0("chr1:1-", chr.len), verbose = FALSE
+  )
+  bias <- Bias(object = biased)
+  expect_length(bias, 4096)
+  expect_true(all(is.finite(bias)))
+})
+
+# GetFootprintData edge cases --------------------------------------------------
+
+# a RegionAggregation whose expected insertions increase along the window,
+# normalized by the flanks of the full window
+build_agg_expected <- function(cells, upstream, downstream) {
+  set.seed(1)
+  n <- upstream + downstream + 1
+  mat <- matrix(runif(length(cells) * n), nrow = length(cells))
+  rownames(mat) <- cells
+  expected <- seq_len(n)
+  expected <- expected / mean(expected[Signac:::FlankPositions(n = n)])
+  CreateRegionAggregationObject(
+    mat = mat, regions = GRanges("chr1", IRanges(c(100, 1000), width = 1)),
+    upstream = upstream, downstream = downstream, name = "TF1",
+    cells = cells, expected = expected
+  )
+}
+
+test_that("GetFootprintData normalizes truncated expected insertions", {
+  obj <- atac_small
+  Idents(obj) <- "cluster"
+  all.cells <- colnames(x = obj)
+  agg1 <- build_agg_expected(
+    cells = all.cells[1:50], upstream = 100, downstream = 100
+  )
+  agg2 <- build_agg_expected(
+    cells = all.cells[51:100], upstream = 150, downstream = 120
+  )
+  RegionAggr(obj[["peaks"]], overwrite = TRUE) <- list(agg1, agg2)
+  expect_warning(
+    fp <- GetFootprintData(object = obj, features = "TF1"),
+    regexp = "Truncating"
+  )
+  expected <- fp$count[fp$class == "Expected"]
+  expect_length(expected, 201)
+  # the expected insertions are normalized by the same flanks as the observed
+  expect_equal(mean(expected[Signac:::FlankPositions(n = 201)]), 1)
+})
+
+test_that("GetFootprintData returns NULL when there is no data", {
+  obj <- atac_small
+  Idents(obj) <- "cluster"
+  expect_warning(
+    res <- GetFootprintData(object = obj, features = "NoSuchTF"),
+    regexp = "not found"
+  )
+  expect_null(res)
+  # footprint computed for cells that are not in the object
+  agg <- build_fake_agg(name = "TF1")
+  agg@cells <- paste0("other_", agg@cells)
+  RegionAggr(obj[["peaks"]], overwrite = TRUE) <- list(TF1 = agg)
+  expect_warning(
+    res <- GetFootprintData(object = obj, features = "TF1"),
+    regexp = "None of the requested cells"
+  )
+  expect_null(res)
+})
+
+# GetFootprintRegions edge cases -----------------------------------------------
+
+test_that("GetFootprintRegions handles motifs sharing a common name", {
+  motif_data <- as(
+    matrix(0, 2, 2, dimnames = list(c("a", "b"), c("M1", "M2"))),
+    "CsparseMatrix"
+  )
+  m <- new(
+    Class = "Motif",
+    data = motif_data, pwm = list(),
+    motif.names = list(M1 = "TF1", M2 = "TF1"),
+    meta.data = data.frame(row.names = c("M1", "M2")),
+    positions = GRangesList(
+      M1 = GRanges("chr1", IRanges(c(100, 200), c(110, 210))),
+      M2 = GRanges("chr1", IRanges(300, 310))
+    )
+  )
+  expect_warning(
+    regions <- Signac:::GetFootprintRegions(m, motif.name = "TF1"),
+    regexp = "Several motifs are named TF1"
+  )
+  expect_equal(start(regions), c(100, 200))
+  expect_equal(start(Signac:::GetFootprintRegions(m, motif.name = "M2")), 300)
+})
+
+test_that("GetFootprintRegions errors informatively without a Motif object", {
+  expect_error(
+    Signac:::GetFootprintRegions(motif.obj = NULL, motif.name = "TF1"),
+    regexp = "No motif information"
+  )
 })

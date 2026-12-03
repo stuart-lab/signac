@@ -197,12 +197,19 @@ GeneActivity <- function(
   if (is.null(x = annotation) || length(x = annotation) == 0) {
     stop("No gene annotations present in object")
   }
-  # replace NA names with gene ID
+  # replace NA names with gene ID. Coerce first: ifelse() would return the
+  # integer codes of a factor column
+  gene.names <- as.character(x = annotation$gene_name)
   annotation$gene_name <- ifelse(
-    test = is.na(x = annotation$gene_name) | (annotation$gene_name == ""),
-    yes = annotation$gene_id,
-    no = annotation$gene_name
+    test = is.na(x = gene.names) | (gene.names == ""),
+    yes = as.character(x = annotation$gene_id),
+    no = gene.names
   )
+  # filter biotypes before collapsing to genes, so that a gene is not renamed
+  # by make.unique() because of a same-named gene in another biotype
+  if (!is.null(x = biotypes)) {
+    annotation <- annotation[annotation$gene_biotype %in% biotypes]
+  }
   if (verbose) {
     message("Extracting gene coordinates")
   }
@@ -211,7 +218,6 @@ GeneActivity <- function(
     transcripts$gene_name <- transcripts$gene_id
   }
   if (!is.null(x = biotypes)) {
-    transcripts <- transcripts[transcripts$gene_biotype %in% biotypes]
     if (length(x = transcripts) == 0) {
       stop("No genes remaining after filtering for requested biotypes")
     }
@@ -248,6 +254,9 @@ GeneActivity <- function(
   } else {
     NULL
   }
+  if (!is.null(x = intermediate.dir)) {
+    on.exit(expr = unlink(x = intermediate.dir, recursive = TRUE), add = TRUE)
+  }
   counts <- FeatureMatrix(
     object = object[[assay]],
     features = transcripts,
@@ -258,17 +267,19 @@ GeneActivity <- function(
     bpcells.dir = intermediate.dir,
     verbose = verbose
   )
-  # set row names
+  # set row names. Genes with identical coordinates share a range string, so
+  # match the k-th occurrence of each range to the k-th gene with that range
   gene.key <- transcripts$gene_name
-  names(x = gene.key) <- as.character(x = transcripts)
-  rownames(x = counts) <- as.vector(x = gene.key[rownames(x = counts)])
+  names(x = gene.key) <- make.unique(names = as.character(x = transcripts))
+  rownames(x = counts) <- as.vector(
+    x = gene.key[make.unique(names = rownames(x = counts))]
+  )
   counts <- counts[rownames(x = counts) != "", , drop = FALSE]
 
   if (isTRUE(x = bpcells)) {
     counts <- AsBPCells(
       mat = counts, bpcells = TRUE, bpcells.dir = bpcells.dir
     )
-    unlink(x = intermediate.dir, recursive = TRUE)
   }
   return(counts)
 }
@@ -599,10 +610,7 @@ FeatureMatrix.default <- function(
       )
       in.file <- as.character(x = seqnames(x = feat.use)) %in% file.seqnames
       CheckAbsentFeatures(present = in.file)
-      if (!all(in.file)) {
-        feat.use <- feat.use[in.file]
-        features <- features[in.file]
-      }
+      feat.use <- feat.use[in.file]
     }
   }
 
@@ -624,6 +632,11 @@ FeatureMatrix.default <- function(
     } else {
       NULL
     }
+    if (!is.null(x = intermediate.dir)) {
+      on.exit(
+        expr = unlink(x = intermediate.dir, recursive = TRUE), add = TRUE
+      )
+    }
     mat <- RunFragtk(
       fragments = object,
       features = feat.use,
@@ -631,11 +644,9 @@ FeatureMatrix.default <- function(
       group = group,
       pic = pic,
       fragtk.path = fragtk.path,
-      seqlevels = NULL,
       bpcells = bpcells,
       bpcells.dir = intermediate.dir,
-      verbose = verbose,
-      cleanup = TRUE
+      verbose = verbose
     )
     if (!grouped) {
       rownames(x = mat) <- as.character(x = feat.use)
@@ -662,8 +673,7 @@ FeatureMatrix.default <- function(
   # instead of the file's barcodes. Only scan the file in that case, so that
   # normal runs are not slowed down and genuinely empty cells are allowed
   if (!is.null(x = cells.use) && is.null(x = frag.cells) &&
-    inherits(x = mat, what = "Matrix") && sum(mat) == 0 &&
-    !isRemote(x = object)) {
+    !isRemote(x = object) && sum(colSums(x = mat)) == 0) {
     found <- validateCells(
       fragments = normalizePath(path = object, mustWork = TRUE),
       cells = unique(x = as.character(x = cells.use)),
@@ -702,10 +712,6 @@ FeatureMatrix.default <- function(
   mat <- AsBPCells(
     mat = mat, bpcells = bpcells, bpcells.dir = bpcells.dir
   )
-  if (!is.null(x = intermediate.dir)) {
-    unlink(x = intermediate.dir, recursive = TRUE)
-  }
-
   return(mat)
 }
 
@@ -819,6 +825,20 @@ FeatureMatrixList <- function(
     )
     keep.per.file <- TRUE
   }
+  # with a single file there is nothing to merge, so pass the BPCells
+  # arguments through and let fragtk stream its output to disk
+  if (length(x = obj.use) == 1) {
+    return(FeatureMatrix(
+      object = frags[[obj.use]],
+      features = features,
+      cells = cells,
+      group = group,
+      keep_all_features = keep.per.file,
+      bpcells = bpcells,
+      bpcells.dir = if (isTRUE(x = bpcells)) bpcells.dir else NULL,
+      ...
+    ))
+  }
   # quantify each fragment in-memory; we BPCells-persist only at the end so
   # the Reduce(`+`) merge below operates on sparse matrices.
   mat.list <- lapply(
@@ -832,11 +852,6 @@ FeatureMatrixList <- function(
     bpcells.dir = NULL,
     ...
   )
-  if (length(x = mat.list) == 1) {
-    return(AsBPCells(
-      mat = mat.list[[1]], bpcells = bpcells, bpcells.dir = bpcells.dir
-    ))
-  }
   grouped <- (is.logical(x = group) && group) || is.character(x = group)
   all.cells <- unique(
     x = unlist(x = lapply(X = mat.list, FUN = colnames))
@@ -940,23 +955,19 @@ AsBPCells <- function(mat, bpcells, bpcells.dir) {
 # @param pic Use paired insertion counting
 # @param fragtk.path Path to fragtk executable. If NULL, try to find fragtk
 # automatically.
-# @param seqlevels Named character vector for seqlevels conversion. If
-# provided, rename the seqlevels in `features` to match the fragment file
-# before quantification, and reverse-map row names in the output.
 # @param outdir Path for output directory
-# @param cleanup Remove output files created by fragtk
 # @param bpcells If TRUE, import the fragtk MTX output into a BPCells
 # IterableMatrix instead of a sparse in-memory matrix.
 # @param bpcells.dir Directory to write the BPCells matrix to. This directory
-# backs the returned matrix and so is not removed by `cleanup`; the caller is
-# responsible for removing it. If NULL, a session temporary directory is used.
+# backs the returned matrix and so is not removed with the other temporary
+# files; the caller is responsible for removing it. If NULL, a session
+# temporary directory is used.
 # @param verbose Display messages
 # @return Returns a CsparseMatrix, or a BPCells IterableMatrix if
 # `bpcells = TRUE`.
 #
 #' @importFrom S4Vectors mcols
 #' @importFrom Matrix readMM
-#' @importFrom GenomeInfoDb renameSeqlevels
 #' @keywords internal
 RunFragtk <- function(
   fragments,
@@ -965,9 +976,7 @@ RunFragtk <- function(
   group = FALSE,
   pic = TRUE,
   fragtk.path = NULL,
-  seqlevels = NULL,
   outdir = tempdir(),
-  cleanup = TRUE,
   bpcells = FALSE,
   bpcells.dir = NULL,
   verbose = TRUE
@@ -979,17 +988,17 @@ RunFragtk <- function(
     stop("Requested output directory does not exist")
   }
 
-  # convert seqlevels to match fragment file if needed
-  if (!is.null(x = seqlevels)) {
-    features <- suppressWarnings(
-      expr = renameSeqlevels(x = features, value = seqlevels)
-    )
-  }
-
   # temp files
   bed.path <- tempfile(pattern = "signac_fragtk_bed", tmpdir = outdir)
   cells.path <- tempfile(pattern = "signac_fragtk_cells", tmpdir = outdir)
   out.path <- tempfile(pattern = "signac_fragtk_matrix", tmpdir = outdir)
+  # captures fragtk stderr when not verbose, to report it on failure
+  stderr.path <- tempfile(pattern = "signac_fragtk_stderr", tmpdir = outdir)
+  on.exit(expr = unlink(x = stderr.path), add = TRUE)
+  on.exit(
+    expr = unlink(x = c(cells.path, bed.path, out.path), recursive = TRUE),
+    add = TRUE
+  )
 
   additional.args <- ""
 
@@ -1038,9 +1047,8 @@ RunFragtk <- function(
   writeLines(text = cells, con = cells.path)
 
   # call fragtk
-  cmd <- paste0(
-    shQuote(string = fragtk.path),
-    " matrix --fragments ",
+  cmd.args <- paste0(
+    "matrix --fragments ",
     shQuote(string = fragments),
     " --bed ",
     shQuote(string = bed.path),
@@ -1052,14 +1060,22 @@ RunFragtk <- function(
     additional.args
   )
 
-  exit_code <- system(
-    command = cmd,
-    wait = TRUE,
-    ignore.stderr = !verbose,
-    ignore.stdout = !verbose
+  exit_code <- system2(
+    command = fragtk.path,
+    args = cmd.args,
+    stdout = if (verbose) "" else FALSE,
+    stderr = if (verbose) "" else stderr.path,
+    wait = TRUE
   )
   if (exit_code != 0) {
-    stop("fragtk returned a non-zero exit code (", exit_code, ")")
+    err <- if (file.exists(stderr.path)) readLines(con = stderr.path) else NULL
+    stop(
+      "fragtk returned a non-zero exit code (", exit_code, ")",
+      if (length(x = err) > 0) {
+        paste0(":\n", paste(err, collapse = "\n"))
+      },
+      call. = FALSE
+    )
   }
 
   # read results
@@ -1091,36 +1107,6 @@ RunFragtk <- function(
     counts <- as(object = counts, Class = "CsparseMatrix")
   }
 
-  # reverse-map seqlevels in row names back to original names
-  if (!is.null(x = seqlevels)) {
-    sl <- names(x = seqlevels)
-    names(x = sl) <- seqlevels
-    mapped.features <- suppressWarnings(
-      expr = renameSeqlevels(x = features, value = sl)
-    )
-    feat.str <- as.character(x = mapped.features)
-    # only remap row names for non-grouped output
-    if (is.logical(x = group) && !group) {
-      rownames(x = counts) <- feat.str
-    }
-  }
-
-  # remove temp files
-  if (cleanup) {
-    files.to.remove <- c(
-      cells.path,
-      bed.path,
-      matrix.file,
-      rownames.file,
-      colnames.file
-    )
-    for (i in files.to.remove) {
-      if (file.exists(i)) {
-        file.remove(i)
-      }
-    }
-    unlink(x = out.path, recursive = TRUE)
-  }
   return(counts)
 }
 
@@ -1205,7 +1191,7 @@ CombineTiles <- function(bins) {
 SingleFeatureMatrix <- function(
   path,
   features,
-  file.index = NULL,
+  file.index,
   cells = NULL,
   pic = TRUE,
   group = FALSE,
@@ -1213,11 +1199,8 @@ SingleFeatureMatrix <- function(
   process_n = 2000,
   verbose = TRUE
 ) {
-  # locate the index automatically (handles both .tbi and .csi) when not given
-  file.index <- file.index %||% GetIndexFile(fragment = path, verbose = verbose)
   feat.use <- features
   tbx <- TabixFile(file = path, index = file.index)
-  n_feat_start <- length(x = feat.use)
   if (keep_all_features) {
     features_to_get <- as.character(x = feat.use)
   } else {
@@ -1247,20 +1230,6 @@ SingleFeatureMatrix <- function(
     rownames(x = featmat) <- features_to_get
     colnames(x = featmat) <- unname(obj = cells)
     return(GroupMatrix(mat = featmat, features = features, group = group))
-  }
-  n_removed <- n_feat_start - length(x = feat.use)
-  if (n_removed > 0 && !keep_all_features) {
-    if (n_removed == 1) {
-      warning(
-        n_removed, " feature is on a seqname not present in ",
-        "the fragment file. This will be removed."
-      )
-    } else {
-      warning(
-        n_removed, " features are on seqnames not present in ",
-        "the fragment file. These will be removed."
-      )
-    }
   }
   feature.list <- ChunkGRanges(
     granges = feat.use,

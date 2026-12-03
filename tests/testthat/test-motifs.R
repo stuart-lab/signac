@@ -55,6 +55,18 @@ test_that("ReadPWM handles duplicated motif names", {
 
 # ReadJASPAR -------------------------------------------------------------------
 
+test_that("ReadPWM trims whitespace around the motif ID", {
+  skip_if_not_installed("TFBSTools")
+  pwm_dir <- file.path(tempdir(), "space_pwm")
+  dir.create(pwm_dir, showWarnings = FALSE)
+  on.exit(unlink(pwm_dir, recursive = TRUE))
+  mat <- c("0.1 0.2 0.3 0.4", "0.4 0.3 0.2 0.1")
+  writeLines(c("> AHR.H14CORE.0.P.A \r", mat), file.path(pwm_dir, "a.pwm"))
+  result <- ReadPWM(pwm_dir)
+  expect_equal(TFBSTools::ID(result[[1]]), "AHR.H14CORE.0.P.A")
+  expect_equal(names(result), "AHR")
+})
+
 test_that("ReadJASPAR works", {
   skip_if_not_installed("TFBSTools")
   result <- ReadJASPAR("../testdata/test_jaspar.txt")
@@ -113,65 +125,79 @@ test_that("ReadJASPAR handles HOCOMOCO-format motifs", {
   )
 })
 
-test_that("HOCOMOCO motif IDs are parsed", {
-  ids <- c(
-    "AHR_HUMAN.H11MO.0.B",  # HOCOMOCO v11: four fields, no source field
-    "AHR_HUMAN.H11MO.1.A",
-    "ALX3.H14CORE.0.SM.B",  # HOCOMOCO v14: five fields
-    "ALX3.H14CORE.1.S.B",
-    "GATA6",                # no quality information
-    "ALX3.H14CORE.0.P"      # trailing source letter, not a quality rating
+# keep = "best" selection, returning the IDs of the retained motifs
+BestMotifIDs <- function(ids, mode, names = ids) {
+  unlist(
+    x = Signac:::ResolveMotifNames(
+      motifs = as.list(ids), names = names, ids = ids, keep = "best",
+      mode = mode
+    ),
+    use.names = FALSE
   )
-  parsed <- Signac:::ParseMotifID(ids, mode = "hocomoco")
-  expect_equal(
-    parsed$name,
-    c("AHR_HUMAN", "AHR_HUMAN", "ALX3", "ALX3", "GATA6", "ALX3")
-  )
-  # quality ratings run A-D only, so a trailing source abbreviation is not
-  # mistaken for a quality rating
-  expect_equal(parsed$ranked, c(rep(TRUE, 4), FALSE, FALSE))
+}
 
-  rank <- Signac:::MotifQuality(ids, names = ids, mode = "hocomoco")
+test_that("HOCOMOCO motif IDs are ranked", {
   # quality letter outranks model index, for both HOCOMOCO ID formats
-  expect_lt(rank[[2]], rank[[1]])
-  expect_lt(rank[[3]], rank[[4]])
-  # IDs with no quality information rank last
-  expect_gt(rank[[5]], rank[[1]])
-  expect_gt(rank[[6]], rank[[1]])
-})
-
-test_that("JASPAR motif IDs are parsed", {
-  ids <- c("MA1104.2", "MA1104.1", "GATA6", "ALX3.H14CORE.0.SM.B")
-  parsed <- Signac:::ParseMotifID(ids, mode = "jaspar")
-  expect_equal(parsed$name, c("MA1104", "MA1104", "GATA6", "ALX3"))
-  # HOCOMOCO IDs carry no version, so they are not ranked in jaspar mode
-  expect_equal(parsed$ranked, c(TRUE, TRUE, FALSE, FALSE))
-
-  rank <- Signac:::MotifQuality(ids, names = ids, mode = "jaspar")
-  # higher JASPAR version wins
-  expect_lt(rank[[1]], rank[[2]])
-  expect_gt(rank[[3]], rank[[1]])
-})
-
-test_that("MotifQuality handles empty input", {
-  expect_equal(
-    Signac:::MotifQuality(character(0), names = character(0)), integer(0)
+  # (v11: four fields, no source field; v14: five fields)
+  v11 <- c("AHR_HUMAN.H11MO.0.B", "AHR_HUMAN.H11MO.1.A")
+  expect_equal(BestMotifIDs(v11, "hocomoco", names = rep("AHR", 2)), v11[[2]])
+  v14 <- c("ALX3.H14CORE.1.S.B", "ALX3.H14CORE.0.SM.B")
+  expect_equal(BestMotifIDs(v14, "hocomoco", names = rep("ALX3", 2)), v14[[2]])
+  # IDs with no quality information rank last. Quality ratings run A-D only,
+  # so a trailing source abbreviation is not mistaken for a quality rating
+  for (unranked in c("GATA6", "ALX3.H14CORE.0.P")) {
+    ids <- c(unranked, "ALX3.H14CORE.1.S.D")
+    expect_equal(BestMotifIDs(ids, "hocomoco", names = c("x", "x")), ids[[2]])
+  }
+  # IDs with no quality rating keep file order rather than the model index
+  ids <- c("ALX3.H14CORE.1.P", "ALX3.H14CORE.0.P")
+  expect_warning(
+    best <- BestMotifIDs(ids, "hocomoco", names = c("x", "x")),
+    "No motif quality information"
   )
+  expect_equal(best, ids[[1]])
+  # all motifs are retained when names are unique, in the original order
+  ids <- c(v11, v14, "GATA6", "ALX3.H14CORE.0.P")
+  expect_equal(BestMotifIDs(ids, "hocomoco"), ids)
 })
 
-test_that("MotifQuality warns when the mode yields no quality information", {
+test_that("JASPAR motif IDs are ranked", {
+  # higher JASPAR version wins
+  ids <- c("MA1104.1", "MA1104.2")
+  expect_equal(BestMotifIDs(ids, "jaspar", names = c("x", "x")), ids[[2]])
+  # IDs with no version, including HOCOMOCO IDs, rank last
+  for (unranked in c("GATA6", "ALX3.H14CORE.0.SM.B")) {
+    ids <- c(unranked, "MA1104.1")
+    expect_equal(BestMotifIDs(ids, "jaspar", names = c("x", "x")), ids[[2]])
+  }
+})
+
+test_that("ResolveMotifNames handles empty input", {
+  for (keep in c("all", "best")) {
+    expect_length(
+      Signac:::ResolveMotifNames(
+        motifs = list(), names = character(0), ids = character(0),
+        keep = keep, mode = "jaspar"
+      ),
+      0
+    )
+  }
+})
+
+test_that("ResolveMotifNames warns when IDs carry no quality information", {
   # duplicated names, but no quality information to choose between them
   expect_warning(
-    Signac:::MotifQuality(
+    best <- BestMotifIDs(
       ids = c("ALX3.H14CORE.0.SM.B", "ALX3.H14CORE.1.S.B"),
       names = c("ALX3", "ALX3"),
       mode = "jaspar"
     ),
     "No motif quality information"
   )
+  expect_equal(best, "ALX3.H14CORE.0.SM.B")
   # no duplicated names, so no choice has to be made and no warning is given
   expect_silent(
-    Signac:::MotifQuality(
+    BestMotifIDs(
       ids = c("ALX3.H14CORE.0.SM.B", "ALX4.H14CORE.0.S.B"),
       names = c("ALX3", "ALX4"),
       mode = "jaspar"
@@ -519,6 +545,22 @@ test_that("FindMotifs returns enrichment data.frame for each motif", {
     colnames(res)))
   # p-values are well-formed probabilities
   expect_true(all(res$pvalue >= 0 & res$pvalue <= 1))
+})
+
+test_that("FindMotifs removes duplicated query features", {
+  features <- head(rownames(atac_small), 20)
+  res <- FindMotifs(
+    object = atac_small, features = features, background = 200,
+    verbose = FALSE
+  )
+  expect_warning(
+    res.dup <- FindMotifs(
+      object = atac_small, features = c(features, features[1:5]),
+      background = 200, verbose = FALSE
+    ),
+    regexp = "Removing 5 duplicated features"
+  )
+  expect_identical(res.dup, res)
 })
 
 test_that("CreateMotifObject populates motif.names from a named PWM list", {
@@ -904,4 +946,308 @@ test_that("FindMotifs returns finite p-values when query exceeds background", {
   ))
   expect_false(any(is.nan(x = res$pvalue)))
   expect_true(all(res$pvalue >= 0 & res$pvalue <= 1))
+})
+
+# Indexed FASTA of random chr1 sequence covering every atac_small peak (all in
+# the first 5 Mb), to avoid depending on a BSgenome package
+LocalTestGenome <- function(env = parent.frame()) {
+  fa <- withr::local_tempfile(fileext = ".fa", .local_envir = env)
+  withr::with_seed(seed = 1, code = {
+    chr1 <- Biostrings::DNAStringSet(x = paste(
+      sample(x = c("A", "C", "G", "T"), size = 5e6, replace = TRUE),
+      collapse = ""
+    ))
+  })
+  names(x = chr1) <- "chr1"
+  Biostrings::writeXStringSet(x = chr1, filepath = fa)
+  Rsamtools::indexFa(file = fa)
+  withr::defer(unlink(x = paste0(fa, ".fai")), envir = env)
+  return(Rsamtools::FaFile(file = fa))
+}
+
+test_that("RunChromVAR and AddChromatinModule use every split counts layer", {
+  skip_on_cran()
+  skip_if_not_installed("chromVAR")
+  skip_if_not_installed("SummarizedExperiment")
+  skip_if_not_installed("Rsamtools")
+  genome <- LocalTestGenome()
+  objs <- SplitLayerObjects()
+  # merge() does not keep the motifs, so supply the motif matrix
+  motif.matrix <- GetMotifData(object = atac_small, slot = "data")
+  RunCV <- function(object, layer = NULL) {
+    set.seed(1)
+    res <- suppressWarnings(RunChromVAR(
+      object = object, genome = genome, motif.matrix = motif.matrix,
+      layer = layer, verbose = FALSE
+    ))
+    return(LayerData(object = res[["chromvar"]], layer = "data"))
+  }
+  cv.joined <- RunCV(object = objs$joined, layer = "counts")
+  # layer = NULL uses the split counts layers
+  for (layer in list(NULL, "counts")) {
+    cv.split <- RunCV(object = objs$split, layer = layer)
+    expect_equal(object = ncol(x = cv.split), expected = ncol(x = objs$split))
+    expect_equal(
+      object = cv.split[, colnames(x = cv.joined)],
+      expected = cv.joined
+    )
+  }
+
+  modules <- list(
+    module1 = rownames(x = atac_small)[1:20],
+    module2 = rownames(x = atac_small)[21:60]
+  )
+  set.seed(1)
+  mod.split <- suppressWarnings(AddChromatinModule(
+    object = objs$split, features = modules, genome = genome, verbose = FALSE
+  ))
+  set.seed(1)
+  mod.joined <- suppressWarnings(AddChromatinModule(
+    object = objs$joined, features = modules, genome = genome,
+    layer = "counts", verbose = FALSE
+  ))
+  expect_equal(
+    object = mod.split[[names(x = modules)]],
+    expected = mod.joined[[names(x = modules)]]
+  )
+})
+
+test_that("ReadJASPAR parses scientific notation in matrix values", {
+  skip_if_not_installed("TFBSTools")
+  sci <- tempfile()
+  dec <- tempfile()
+  on.exit(unlink(c(sci, dec)))
+  writeLines(c(
+    ">MA0004.1 Arnt",
+    "A [ 1.5e-01 1E3 2.5e1 ]",
+    "C [ 1.5e01 5 2.5E+01 ]",
+    "G [ 2 1e+2 25 ]",
+    "T [ 3 7 25 ]"
+  ), sci)
+  writeLines(c(
+    ">MA0004.1 Arnt",
+    "A [ 0.15 1000 25 ]",
+    "C [ 15 5 25 ]",
+    "G [ 2 100 25 ]",
+    "T [ 3 7 25 ]"
+  ), dec)
+  res.sci <- TFBSTools::Matrix(ReadJASPAR(sci)[["Arnt"]])
+  res.dec <- TFBSTools::Matrix(ReadJASPAR(dec)[["Arnt"]])
+  expect_equal(dim(res.sci), c(4, 3))
+  expect_false(anyNA(res.sci))
+  expect_equal(res.sci, res.dec)
+})
+
+test_that("ReadJASPAR errors on non-numeric matrix values", {
+  skip_if_not_installed("TFBSTools")
+  jaspar <- tempfile()
+  on.exit(unlink(jaspar))
+  writeLines(c(
+    ">MA0004.1 Arnt",
+    "A [ 1 x2 3 ]", "C [ 1 2 3 ]", "G [ 1 2 3 ]", "T [ 1 2 3 ]"
+  ), jaspar)
+  expect_error(ReadJASPAR(jaspar), regexp = "non-numeric")
+})
+
+test_that("ReadJASPAR trims whitespace after the header marker", {
+  skip_if_not_installed("TFBSTools")
+  jaspar <- tempfile()
+  on.exit(unlink(jaspar))
+  writeLines(c(
+    "> MA0002.1 FOO",
+    "A [ 4 19 0 ]", "C [ 16 0 20 ]", "G [ 0 1 0 ]", "T [ 0 0 0 ]",
+    "",
+    ">MA0004.1",
+    "4 19 0", "16 0 20", "0 1 0", "0 0 0"
+  ), jaspar)
+  res <- ReadJASPAR(jaspar)
+  expect_equal(names(res), c("FOO", "MA0004"))
+  expect_equal(TFBSTools::ID(res[["FOO"]]), "MA0002.1")
+})
+
+test_that("FindMotifs removes duplicated background features", {
+  features <- head(rownames(atac_small), 20)
+  bg <- tail(rownames(atac_small), 50)
+  res <- FindMotifs(
+    object = atac_small, features = features, background = bg,
+    verbose = FALSE
+  )
+  expect_warning(
+    res.dup <- FindMotifs(
+      object = atac_small, features = features,
+      background = c(bg, bg[1:7]), verbose = FALSE
+    ),
+    regexp = "Removing 7 duplicated background features"
+  )
+  expect_identical(res.dup, res)
+})
+
+test_that("FindMotifs errors when no query features have metadata", {
+  obj <- make_motif_object(
+    hits = list(M1 = head(rownames(atac_small), 50))
+  )
+  # motif matrix rows that are absent from the assay feature metadata
+  motifs <- Motifs(object = obj[["peaks"]])
+  mat <- GetMotifData(object = motifs, slot = "data")
+  rownames(x = mat)[1:5] <- paste0("extra-", 1:5)
+  motifs <- SetMotifData(object = motifs, slot = "data", new.data = mat)
+  peaks <- obj[["peaks"]]
+  slot(object = peaks, name = "motifs") <- motifs
+  obj[["peaks"]] <- peaks
+  expect_error(
+    suppressWarnings(FindMotifs(
+      object = obj, features = paste0("extra-", 1:5),
+      background = 20, verbose = FALSE
+    )),
+    regexp = "No query features are present in the assay feature metadata"
+  )
+  expect_warning(
+    expect_error(
+      FindMotifs(
+        object = obj, features = paste0("extra-", 1:2),
+        background = 20, verbose = FALSE
+      )
+    ),
+    regexp = "not found in the assay: extra-1, extra-2"
+  )
+})
+
+test_that("AddMotifs passes additional arguments to motifmatchr", {
+  skip_on_cran()
+  skip_if_not_installed("motifmatchr")
+  n.matches <- function(p.cutoff) {
+    assay <- suppressWarnings(AddMotifs(
+      object = atac_small[["peaks"]], genome = genome, pfm = pwm,
+      verbose = FALSE, p.cutoff = p.cutoff
+    ))
+    motifs <- Motifs(object = assay)
+    c(
+      data = sum(GetMotifData(object = motifs, slot = "data")),
+      positions = sum(
+        lengths(GetMotifData(object = motifs, slot = "positions"))
+      )
+    )
+  }
+  strict <- n.matches(p.cutoff = 5e-05)
+  lenient <- n.matches(p.cutoff = 1e-02)
+  expect_gt(lenient[["data"]], strict[["data"]])
+  expect_gt(lenient[["positions"]], strict[["positions"]])
+})
+
+test_that("AddMotifs names motif matrix rows by feature for stranded ranges", {
+  skip_on_cran()
+  skip_if_not_installed("motifmatchr")
+  ranges <- granges(x = atac_small)
+  strand(x = ranges) <- rep(c("+", "-"), length.out = length(x = ranges))
+  assay <- CreateGRangesAssay(
+    counts = LayerData(object = atac_small[["peaks"]], layer = "counts"),
+    ranges = ranges
+  )
+  assay <- suppressWarnings(AddMotifs(
+    object = assay, genome = genome, pfm = pwm, verbose = FALSE
+  ))
+  expect_equal(
+    rownames(x = GetMotifData(object = assay, slot = "data")),
+    rownames(x = assay)
+  )
+})
+
+test_that("FindMotifs binarizes a non-binary motif matrix", {
+  feats <- rownames(x = atac_small[["peaks"]])
+  query <- feats[1:20]
+  bg <- feats[21:100]
+  hits <- list(M1 = c(query[1:15], bg[1:5]))
+  binary <- suppressWarnings(make_motif_object(hits = hits))
+  counts <- binary
+  motifs <- Motifs(object = counts[["peaks"]])
+  mat <- GetMotifData(object = motifs, slot = "data")
+  # several motif instances in the query features
+  mat[query[1:15], "M1"] <- 4
+  slot(object = counts[["peaks"]], name = "motifs") <- SetMotifData(
+    object = motifs, slot = "data", new.data = mat
+  )
+  expect_warning(
+    res <- suppressMessages(FindMotifs(
+      object = counts, features = query, background = bg, verbose = FALSE
+    )),
+    regexp = "not binary"
+  )
+  expected <- suppressWarnings(FindMotifs(
+    object = binary, features = query, background = bg, verbose = FALSE
+  ))
+  expect_equal(res, expected)
+  expect_lte(res$percent.observed, 100)
+  expect_true(res$pvalue > 0 && res$pvalue <= 1)
+})
+
+test_that("FindMotifs accepts a pattern (ngCMatrix) motif matrix", {
+  feats <- rownames(x = atac_small[["peaks"]])
+  query <- feats[1:20]
+  bg <- feats[21:100]
+  hits <- list(M1 = c(query[1:15], bg[1:5]))
+  binary <- suppressWarnings(make_motif_object(hits = hits))
+  pattern <- binary
+  motifs <- Motifs(object = pattern[["peaks"]])
+  mat <- GetMotifData(object = motifs, slot = "data")
+  mat <- as(object = as(object = mat != 0, Class = "nMatrix"),
+            Class = "CsparseMatrix")
+  expect_s4_class(object = mat, class = "ngCMatrix")
+  slot(object = pattern[["peaks"]], name = "motifs") <- SetMotifData(
+    object = motifs, slot = "data", new.data = mat
+  )
+  expect_no_warning(
+    res <- suppressMessages(FindMotifs(
+      object = pattern, features = query, background = bg, verbose = FALSE
+    )),
+    message = "not binary"
+  )
+  expected <- suppressWarnings(FindMotifs(
+    object = binary, features = query, background = bg, verbose = FALSE
+  ))
+  expect_equal(res, expected)
+})
+
+test_that("RunChromVAR removes features on sequences absent from the genome", {
+  skip_on_cran()
+  skip_if_not_installed("chromVAR")
+  skip_if_not_installed("SummarizedExperiment")
+  skip_if_not_installed("Rsamtools")
+  genome <- LocalTestGenome()
+  counts <- LayerData(object = atac_small[["peaks"]], layer = "counts")
+  fake <- GRanges(
+    seqnames = "fake_chr", ranges = IRanges(start = 1, end = 1000)
+  )
+  ranges <- suppressWarnings(c(granges(x = atac_small), fake))
+  # metadata columns are not modified when the missing GC bias is replaced
+  ranges$label <- factor(x = c(NA, rep("a", length(x = ranges) - 1)))
+  fake.counts <- Matrix::Matrix(
+    data = 1, nrow = 1, ncol = ncol(x = counts), sparse = TRUE,
+    dimnames = list("fake_chr:1-1000", colnames(x = counts))
+  )
+  assay <- suppressWarnings(CreateGRangesAssay(
+    counts = rbind(counts, fake.counts), ranges = ranges
+  ))
+  motif.matrix <- GetMotifData(object = atac_small, slot = "data")
+  motif.matrix <- rbind(
+    motif.matrix,
+    Matrix::Matrix(
+      data = 0, nrow = 1, ncol = ncol(x = motif.matrix), sparse = TRUE,
+      dimnames = list("fake_chr:1-1000", colnames(x = motif.matrix))
+    )
+  )
+  warnings <- character(length = 0L)
+  set.seed(1)
+  cv <- withCallingHandlers(
+    RunChromVAR(
+      object = assay, genome = genome, motif.matrix = motif.matrix,
+      verbose = FALSE
+    ),
+    warning = function(w) {
+      warnings <<- c(warnings, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  expect_true(any(grepl(pattern = "Removing 1 features", x = warnings)))
+  expect_false(any(grepl(pattern = "factor level", x = warnings)))
+  expect_equal(dim(x = cv), c(ncol(x = motif.matrix), ncol(x = counts)))
 })

@@ -8,7 +8,7 @@ home:
 navbar:
   structure:
     left: [install, news, started, faq, vignettes, reference, archive, discussions]
-    right: [github, lightswitch]
+    right: [search, github, lightswitch]
   components:
     install:
       text: "Install"
@@ -187,8 +187,3 @@ reference:
 template:
   bootstrap: 5
   light-switch: true
-  params:
-    ganalytics: UA-144505535-1
-    docsearch:
-      api_key: b3627b9c38aec1a8820bd5ae7063c9ef
-      index_name: stuartlab

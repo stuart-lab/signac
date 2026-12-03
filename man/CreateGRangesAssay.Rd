@@ -22,12 +22,16 @@ CreateChromatinAssay5(
 )
 }
 \arguments{
-\item{counts}{A two-dimensional matrix}
+\item{counts}{A feature x cell count matrix, or a named list of matrices to
+be stored as separate layers}
 
-\item{data}{Optional pre-normalized count matrix}
+\item{data}{Optional pre-normalized data matrix, or a named list of matrices
+to be stored as separate layers}
 
 \item{ranges}{A set of \code{\link[GenomicRanges:GRanges]{GenomicRanges::GRanges()}} corresponding to
-the rows of the input matrix. If \code{NULL}, genomic ranges will be extracted
+the rows of the input matrix. If a list of matrices is supplied, the ranges
+should correspond to the unique row names across the list, in order of
+first appearance. If \code{NULL}, genomic ranges will be extracted
 from the rownames of the input data matrix, and those rownames must be
 formatted as \code{chromosome:start-end}.}
 
@@ -44,11 +48,11 @@ created using the \code{\link[=CreateFragmentObject]{CreateFragmentObject()}} an
 \item{annotation}{A set of \code{\link[GenomicRanges:GRanges]{GenomicRanges::GRanges()}} containing
 annotations for the genome used. It must have the following columns:
 \itemize{
-\item tx_id or transcript_id: Transcript ID
-\item gene_name: Gene name
-\item gene_id: Gene ID
-\item gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")
-\item type: Annotation type (e.g. "exon", "gap")
+\item \code{tx_id} or \code{transcript_id}: Transcript ID
+\item \code{gene_name}: Gene name
+\item \code{gene_id}: Gene ID
+\item \code{gene_biotype}: Gene biotype (e.g. "protein_coding", "lincRNA")
+\item \code{type}: Annotation type (e.g. "exon", "gap")
 }}
 
 \item{motifs}{A Motif object}
@@ -56,7 +60,8 @@ annotations for the genome used. It must have the following columns:
 \item{links}{A named list of \code{\link[InteractionSet:GInteractions]{InteractionSet::GInteractions()}}
 objects}
 
-\item{bias}{A Tn5 integration bias matrix}
+\item{bias}{A named numeric vector of Tn5 insertion bias, with one element
+for every DNA hexamer}
 
 \item{region.aggregation}{A named list of \link[=RegionAggregation-class]{RegionAggregation}
 objects.}
@@ -67,7 +72,8 @@ fragment file.}
 \item{verbose}{Display messages}
 }
 \value{
-Returns a Seurat object
+Returns a \link[=GRangesAssay-class]{GRangesAssay} object (\code{CreateGRangesAssay}) or a
+\link[=ChromatinAssay5-class]{ChromatinAssay5} object (\code{CreateChromatinAssay5})
 }
 \description{
 The \code{\link[=ChromatinAssay5-class]{ChromatinAssay5-class()}} and \code{\link[=GRangesAssay-class]{GRangesAssay-class()}}

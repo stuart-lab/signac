@@ -496,6 +496,84 @@ test_that("QueryAtlasCached only fetches uncovered parts of a region", {
   ClearAtlasCache()
 })
 
+test_that("QueryAtlasCached matches chromosome names with or without chr", {
+  ClearAtlasCache()
+  # defines FakeAtlasClient
+  make_fake_atlas_client()
+  # a client returning UCSC chromosome names for an Ensembl-style query
+  reticulate::py_run_string('
+from alphagenome.data import genome
+
+class PrefixAtlasClient(FakeAtlasClient):
+    def query_interval(self, interval, requested_scorers, **kw):
+        interval = genome.Interval(
+            "chr" + interval.chromosome.removeprefix("chr"),
+            interval.start, interval.end)
+        return super().query_interval(interval, requested_scorers, **kw)
+')
+  client <- reticulate::py$PrefixAtlasClient()
+  avi <- QueryAtlasCached(
+    client, region = GRanges("1:1001-1010"), verbose = FALSE
+  )
+  expect_equal(nrow(avi), 30)
+  # results are labelled with the chromosome name as supplied
+  expect_equal(unique(avi$chromosome), "1")
+  avi.nocache <- QueryAtlasCached(
+    client, region = GRanges("1:1001-1010"), cache = FALSE, verbose = FALSE
+  )
+  expect_equal(unique(avi.nocache$chromosome), "1")
+  # the cached results are reused for the other naming style
+  avi2 <- QueryAtlasCached(
+    client, region = GRanges("chr1:1001-1005"), verbose = FALSE
+  )
+  expect_equal(nrow(avi2), 15)
+  expect_equal(unique(avi2$chromosome), "chr1")
+  expect_equal(length(reticulate::py_to_r(client$calls)), 2)
+  # a partly cached region gives a single chromosome label
+  avi3 <- QueryAtlasCached(
+    client, region = GRanges("1:1001-1020"), verbose = FALSE
+  )
+  expect_equal(nrow(avi3), 60)
+  expect_equal(unique(avi3$chromosome), "1")
+  # so the result can be plotted for the same region
+  expect_no_message(
+    AVITrack(avi = avi3, region = "1:1001-1020", features = NULL),
+    message = "No AVI data"
+  )
+  # only the uncovered part of the region was fetched
+  calls <- reticulate::py_to_r(client$calls)
+  expect_equal(length(calls), 3)
+  expect_equal(calls[[3]][[2]], 1010L)
+  ClearAtlasCache()
+})
+
+test_that("Atlas queries validate the scorer name", {
+  region <- GRanges("chr1:1001-1010")
+  for (scorer in list(NA_character_, c("AVI", "AVI_SCORE"), 1, "", NULL)) {
+    expect_error(
+      QueryAtlasCached(client = NULL, region = region, scorer = scorer),
+      regexp = "scorer must be a single scorer name"
+    )
+  }
+})
+
+test_that("AlphaGenomeAPIKey rejects missing and malformed keys", {
+  withr::local_envvar(ALPHA_GENOME_API_KEY = NA, ALPHAGENOME_API_KEY = NA)
+  for (key in list(NA_character_, c("a", "b"), character(0), 1, "")) {
+    expect_error(
+      AlphaGenomeAPIKey(api.key = key), regexp = "API key is required"
+    )
+  }
+  expect_error(AlphaGenomeAPIKey(), regexp = "API key is required")
+  expect_equal(AlphaGenomeAPIKey(api.key = "abc"), "abc")
+  withr::local_envvar(ALPHAGENOME_API_KEY = "env2")
+  expect_equal(AlphaGenomeAPIKey(), "env2")
+  withr::local_envvar(ALPHA_GENOME_API_KEY = "env1")
+  expect_equal(AlphaGenomeAPIKey(), "env1")
+  # an explicit key takes precedence over the environment
+  expect_equal(AlphaGenomeAPIKey(api.key = "abc"), "abc")
+})
+
 test_that("Python Atlas helper unit tests pass", {
   skip_on_cran()
   skip_if_not_installed("reticulate")

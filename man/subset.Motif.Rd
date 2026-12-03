@@ -22,9 +22,9 @@ are retained.}
 
 \item{...}{Arguments passed to other methods}
 
-\item{i}{Which columns to retain}
+\item{i}{Which features (rows) to retain}
 
-\item{j}{Which rows to retain}
+\item{j}{Which motifs (columns) to retain}
 }
 \value{
 Returns a subsetted \link[=Motif-class]{Motif} object

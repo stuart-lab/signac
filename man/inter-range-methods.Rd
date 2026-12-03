@@ -52,7 +52,7 @@
 \item{...}{Additional arguments}
 
 \item{with.revmap}{See \code{\link[IRanges:inter-range-methods]{IRanges::inter-range-methods()}} in the
-\pkg{IRanges} packages}
+\strong{IRanges} package}
 
 \item{na.rm}{Ignored}
 

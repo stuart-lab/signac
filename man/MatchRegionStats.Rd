@@ -9,6 +9,7 @@ MatchRegionStats(
   query.feature,
   features.match = c("GC.percent"),
   n = 10000,
+  random.seed = 1234,
   verbose = TRUE,
   ...
 )
@@ -25,6 +26,9 @@ set of regions. A vector of column names present in the feature metadata can
 be supplied to match multiple characteristics at once. Default is GC content.}
 
 \item{n}{Number of regions to select, with characteristics matching the query}
+
+\item{random.seed}{Random seed used to break ties between equally close
+regions.}
 
 \item{verbose}{Display messages}
 
@@ -44,6 +48,10 @@ accessibility), the features are first transformed so that they are
 uncorrelated with each other using a Cholesky decomposition. Each candidate
 region is then assigned to its nearest query region in this decorrelated
 space, using Euclidean distance.
+
+Ties between equally close regions (common for fixed-width peaks with
+identical GC content) are broken at random using \code{random.seed}, without
+changing the global random number generator state.
 }
 \examples{
 metafeatures <- atac_small[["peaks"]][[]]

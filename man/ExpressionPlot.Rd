@@ -10,6 +10,7 @@ ExpressionPlot(
   assay = NULL,
   group.by = NULL,
   idents = NULL,
+  cells = NULL,
   layer = "data",
   slot = deprecated()
 )
@@ -26,6 +27,9 @@ current cell identities}
 
 \item{idents}{A list of identities to include in the plot. If NULL, include
 all identities}
+
+\item{cells}{Vector of cells to include in the plot. If NULL, include all
+cells. Groups with no cells in the expression assay are shown as zero.}
 
 \item{layer}{Name of layer to pull expression data from}
 

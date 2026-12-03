@@ -23,20 +23,38 @@ CHUNK_SIZE = 32
 _RETRYABLE = ("UNAVAILABLE", "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED")
 
 
+class AtlasQueryAborted(RuntimeError):
+  """Raised in workers that stop because another chunk failed."""
+
+
 class _Throttle:
-  """Shared backoff state so that all workers pause after a throttled call."""
+  """Shared backoff state so that all workers pause after a throttled call.
+
+  Once aborted (a chunk failed), workers raise at their next wait.
+  """
 
   def __init__(self):
     self._lock = threading.Lock()
     self._resume_at = 0.0
+    self._aborted = threading.Event()
+
+  def abort(self):
+    self._aborted.set()
 
   def wait(self):
-    delay = self._resume_at - time.monotonic()
-    if delay > 0:
-      time.sleep(delay)
+    # loop, as another worker may extend the pause while this one sleeps
+    while True:
+      if self._aborted.is_set():
+        raise AtlasQueryAborted("query aborted after another chunk failed")
+      with self._lock:
+        delay = self._resume_at - time.monotonic()
+      if delay <= 0:
+        return
+      self._aborted.wait(delay)
 
   def backoff(self, attempt, max_delay=60.0):
-    delay = min(max_delay, (2.0**attempt)) * (0.5 + random.random())
+    # cap the exponent so that large retry counts cannot overflow
+    delay = min(max_delay, 2.0 ** min(attempt, 32)) * (0.5 + random.random())
     with self._lock:
       self._resume_at = max(self._resume_at, time.monotonic() + delay)
     return delay
@@ -90,8 +108,14 @@ def _concat(results):
   return combined
 
 
-def _list_scores_direct(client, interval, scorer, filter_query, field_mask):
-  """Calls ListDenseVariantScores for one chunk, following pagination."""
+def _list_scores_direct(
+    client, interval, filter_query, field_mask, throttle, max_retries
+):
+  """Calls ListDenseVariantScores for one chunk, following pagination.
+
+  Each page is retried on its own, so a throttled page does not restart the
+  chunk from its first page.
+  """
   from alphagenome.atlas import atlas as atlas_module
   from alphagenome.protos import atlas_service_pb2, dna_model_pb2
 
@@ -101,16 +125,76 @@ def _list_scores_direct(client, interval, scorer, filter_query, field_mask):
       filter=filter_query,
   )
   metadata = [*client._metadata, ("x-goog-fieldmask", field_mask)]  # pylint: disable=protected-access
-  scores = []
-  while True:
+
+  def _call():
     with atlas_module.handle_rpc_error():
-      response = client._stub.ListDenseVariantScores(  # pylint: disable=protected-access
+      return client._stub.ListDenseVariantScores(  # pylint: disable=protected-access
           request, metadata=metadata
       )
+
+  scores = []
+  while True:
+    response = _with_retries(_call, throttle, max_retries)
     scores.extend(response.variant_scores)
     if not response.next_page_token:
       return scores
     request.page_token = response.next_page_token
+
+
+def _map_chunks(fetch, chunks, throttle, max_workers):
+  """Applies fetch to each chunk concurrently, returning results in order.
+
+  The first chunk to fail aborts the others and its error is re-raised.
+  """
+  lock = threading.Lock()
+  errors = []
+
+  def _run(chunk):
+    try:
+      return fetch(chunk)
+    except AtlasQueryAborted:
+      raise
+    except BaseException as error:
+      with lock:
+        errors.append(error)
+      throttle.abort()
+      raise
+
+  with concurrent.futures.ThreadPoolExecutor(
+      max_workers=int(max_workers)
+  ) as executor:
+    futures = [executor.submit(_run, chunk) for chunk in chunks]
+    try:
+      return [future.result() for future in futures]
+    except BaseException as error:
+      throttle.abort()
+      for future in futures:
+        future.cancel()
+      with lock:
+        first = errors[0] if errors else None
+      # the first future in order may only have been aborted
+      if isinstance(error, Exception) and first is not None:
+        raise first  # pylint: disable=raise-missing-from
+      raise
+
+
+# Private members of the alphagenome Atlas client used by the direct path
+_DIRECT_CLIENT_ATTRS = ("_stub", "_metadata")
+_DIRECT_MODULE_ATTRS = (
+    "_LIST_DENSE_VARIANT_SCORES_FIELD_MASKS",
+    "_filter_scorer_metadata",
+    "handle_rpc_error",
+    "convert_variant_scores_to_anndata",
+)
+
+
+def _direct_path_available(client):
+  """Whether the client and SDK expose the internals the direct path uses."""
+  if not all(hasattr(client, name) for name in _DIRECT_CLIENT_ATTRS):
+    return False
+  from alphagenome.atlas import atlas as atlas_module
+
+  return all(hasattr(atlas_module, name) for name in _DIRECT_MODULE_ATTRS)
 
 
 def query_interval_chunked(
@@ -128,7 +212,8 @@ def query_interval_chunked(
   gRPC stub, so the scorer metadata is fetched once for the whole region
   rather than once per chunk (as AtlasClient.query_interval does), and the
   scores of all chunks are converted to a single AnnData at the end. Clients
-  without a stub (e.g. test doubles) are queried through query_interval.
+  without a stub (e.g. test doubles), or alphagenome versions that lack the
+  private members this relies on, are queried through query_interval.
 
   Args:
     client: An alphagenome.atlas.atlas.AtlasClient.
@@ -137,7 +222,8 @@ def query_interval_chunked(
     end: 1-based end position (inclusive).
     scorer: Name of the variant scorer to request.
     max_workers: Number of chunks requested concurrently.
-    max_retries: Maximum number of retries per chunk after throttling.
+    max_retries: Maximum number of retries per request (page) after
+      throttling.
 
   Returns:
     An AnnData with one row per variant, or None if nothing was returned.
@@ -151,8 +237,7 @@ def query_interval_chunked(
     chunks.append(genome.Interval(chromosome, pos, min(pos + CHUNK_SIZE, end)))
     pos += CHUNK_SIZE
 
-  direct = hasattr(client, "_stub") and hasattr(client, "_metadata")
-  if direct:
+  if _direct_path_available(client):
     from alphagenome.atlas import atlas as atlas_module
     from alphagenome.atlas import atlas_utils
 
@@ -165,20 +250,13 @@ def query_interval_chunked(
     )
 
     def _fetch(interval):
-      return _with_retries(
-          lambda: _list_scores_direct(
-              client, interval, scorer, filter_query, field_mask
-          ),
-          throttle,
-          max_retries,
+      return _list_scores_direct(
+          client, interval, filter_query, field_mask, throttle, max_retries
       )
 
     scores = []
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=int(max_workers)
-    ) as executor:
-      for res in executor.map(_fetch, chunks):
-        scores.extend(res)
+    for res in _map_chunks(_fetch, chunks, throttle, max_workers):
+      scores.extend(res)
     if not scores:
       return None
     results = atlas_module.convert_variant_scores_to_anndata(
@@ -198,13 +276,7 @@ def query_interval_chunked(
 
     return _with_retries(_call, throttle, max_retries)
 
-  results = []
-  with concurrent.futures.ThreadPoolExecutor(
-      max_workers=int(max_workers)
-  ) as executor:
-    for res in executor.map(_fetch, chunks):
-      results.append(res)
-  return _concat(results)
+  return _concat(_map_chunks(_fetch, chunks, throttle, max_workers))
 
 
 def variants_to_frame(ad):

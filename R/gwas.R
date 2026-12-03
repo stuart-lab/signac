@@ -1,6 +1,8 @@
 #' Load GWAS-SSF file
 #'
 #' @param gwas.file Path to GWAS/QTL summary statistics file (TSV)
+#' @param ssf.chromosomes Convert the GWAS-SSF chromosome codes 23, 24 and 25
+#' to X, Y and MT (see Details)
 #' @return data.frame with following columns present: chromosome,
 #' base_pair_location, p_value
 #'
@@ -14,12 +16,23 @@
 #' Column matching is case-insensitive. Also accepts QTL data in the same
 #' format.
 #'
+#' Non-numeric `p_value` entries (for example `.`) are set to `NA`. If
+#' `variant_id` is absent but `effect_allele` and `other_allele` are present,
+#' it is constructed as `chromosome_position_effect_other` (`NA` when an
+#' allele is missing or empty).
+#'
+#' GWAS-SSF codes the human X, Y and mitochondrial chromosomes as `23`, `24`
+#' and `25`. When `ssf.chromosomes = TRUE` and every chromosome is a number
+#' from 1 to 25, these are converted to `X`, `Y` and `MT`; otherwise the
+#' chromosome names are unchanged. Set `ssf.chromosomes = FALSE` for species
+#' where chromosomes 23-25 are autosomes.
+#'
 #' @importFrom data.table fread
 #'
 #' @references \doi{10.1101/2022.07.15.500230}
 #' @concept gwas
 #' @export
-LoadGWAS <- function(gwas.file) {
+LoadGWAS <- function(gwas.file, ssf.chromosomes = TRUE) {
   # Read file
   gwas_data <- fread(file = gwas.file, data.table = FALSE)
   colnames(x = gwas_data) <- tolower(x = colnames(x = gwas_data))
@@ -41,6 +54,24 @@ LoadGWAS <- function(gwas.file) {
     x = gwas_data[["base_pair_location"]]
   )
 
+  # a missing-value code such as "." makes fread read the column as character
+  if (!is.numeric(x = gwas_data[["p_value"]])) {
+    gwas_data[["p_value"]] <- suppressWarnings(
+      expr = as.numeric(x = gwas_data[["p_value"]])
+    )
+  }
+
+  # return chromosomes as character, matching LoadLDData and LoadCredibleSets
+  gwas_data[["chromosome"]] <- as.character(x = gwas_data[["chromosome"]])
+
+  if (ssf.chromosomes) {
+    gwas_data[["chromosome"]] <- RecodeNumericChromosomes(
+      x = gwas_data[["chromosome"]],
+      codes = c("23" = "X", "24" = "Y", "25" = "MT"),
+      max.code = 25
+    )
+  }
+
   # Optional columns
   variant_present <- "variant_id" %in% colnames(x = gwas_data)
   effect_allele_present <- "effect_allele" %in% colnames(x = gwas_data)
@@ -53,6 +84,10 @@ LoadGWAS <- function(gwas.file) {
       gwas_data[["effect_allele"]], gwas_data[["other_allele"]],
       sep = "_"
     )
+    # avoid IDs such as "1_1000_NA_NA". fread reads an empty allele as ""
+    missing.allele <- gwas_data[["effect_allele"]] %in% c(NA, "") |
+      gwas_data[["other_allele"]] %in% c(NA, "")
+    gwas_data[["variant_id"]][missing.allele] <- NA_character_
   }
 
   return(gwas_data)
@@ -61,6 +96,8 @@ LoadGWAS <- function(gwas.file) {
 #' Load LD data for a lead SNP
 #'
 #' @param ld.file Path to LD file
+#' @param ssf.chromosomes Convert the chromosome codes 23 and 24 to X and Y
+#' (see Details)
 #' @return data.frame with columns: chromosome, base_pair_location, r2
 #'
 #' @details
@@ -69,10 +106,17 @@ LoadGWAS <- function(gwas.file) {
 #' Column matching is case-insensitive. Values should be pairwise r-squared to
 #' a lead SNP.
 #'
+#' Chromosome codes `23` and `24` (GWAS-SSF and PLINK coding for human data)
+#' are converted to `X` and `Y` to match [LoadGWAS()] when
+#' `ssf.chromosomes = TRUE` and every chromosome is a number from 1 to 26.
+#' Because an LD file usually covers a single locus, this check cannot
+#' distinguish human data from other species: set `ssf.chromosomes = FALSE`
+#' for species where chromosomes 23 and 24 are autosomes.
+#'
 #' @importFrom data.table fread
 #' @concept gwas
 #' @export
-LoadLDData <- function(ld.file) {
+LoadLDData <- function(ld.file, ssf.chromosomes = TRUE) {
   ld_data <- fread(file = ld.file, data.table = FALSE)
   colnames(x = ld_data) <- tolower(x = colnames(x = ld_data))
 
@@ -87,9 +131,18 @@ LoadLDData <- function(ld.file) {
     )
   }
 
+  chromosome <- as.character(x = ld_data[["chromosome"]])
+  if (ssf.chromosomes) {
+    chromosome <- RecodeNumericChromosomes(
+      x = chromosome,
+      codes = c("23" = "X", "24" = "Y"),
+      max.code = 26
+    )
+  }
+
   # Extract and standardize
   result <- data.frame(
-    chromosome = as.character(x = ld_data[["chromosome"]]),
+    chromosome = chromosome,
     base_pair_location = as.integer(x = ld_data[["position"]]),
     r2 = as.numeric(x = ld_data[["r2"]])
   )
@@ -102,6 +155,8 @@ LoadLDData <- function(ld.file) {
 #' @param credset.file Path to credible set file
 #' @param credset.threshold Posterior inclusion probability threshold
 #' (default: 0.01)
+#' @param ssf.chromosomes Convert the chromosome codes 23 and 24 to X and Y
+#' (see Details)
 #' @return data.frame with columns: chromosome, base_pair_location, pip,
 #' credset_id
 #'
@@ -114,10 +169,18 @@ LoadLDData <- function(ld.file) {
 #' credible set. Variants with a missing (`NA`) `pip` or `cs` value are
 #' removed.
 #'
+#' Chromosome codes `23` and `24` are converted to `X` and `Y` in the same way
+#' as [LoadLDData()]. Set `ssf.chromosomes = FALSE` for species where
+#' chromosomes 23 and 24 are autosomes.
+#'
 #' @importFrom data.table fread
 #' @concept gwas
 #' @export
-LoadCredibleSets <- function(credset.file, credset.threshold = 0.01) {
+LoadCredibleSets <- function(
+  credset.file,
+  credset.threshold = 0.01,
+  ssf.chromosomes = TRUE
+) {
   cs_data <- fread(file = credset.file, data.table = FALSE)
 
   # Check for header
@@ -137,9 +200,18 @@ LoadCredibleSets <- function(credset.file, credset.threshold = 0.01) {
     )
   }
 
+  chromosome <- as.character(x = cs_data[["chromosome"]])
+  if (ssf.chromosomes) {
+    chromosome <- RecodeNumericChromosomes(
+      x = chromosome,
+      codes = c("23" = "X", "24" = "Y"),
+      max.code = 26
+    )
+  }
+
   # Extract and standardize
   result <- data.frame(
-    chromosome = as.character(x = cs_data[["chromosome"]]),
+    chromosome = chromosome,
     base_pair_location = as.integer(x = cs_data[["position"]]),
     pip = as.numeric(x = cs_data[["pip"]]),
     credset_id = cs_data[["cs"]]
@@ -172,13 +244,42 @@ LoadCredibleSets <- function(credset.file, credset.threshold = 0.01) {
 # read a prefix-free chromosome column as integer. Reducing both sides to a
 # prefix-free character vector lets them be compared and merged.
 #
+# The mitochondrial chromosome is named "chrM" by UCSC and "MT" by Ensembl
+# and GWAS-SSF, so "M" is also converted to "MT".
+#
 # @param x A vector of chromosome names
 #
 # @return A character vector with any leading "chr" removed
 #
 NormalizeChromosome <- function(x) {
-  return(sub(
+  x <- sub(
     pattern = "^chr", replacement = "", x = as.character(x = x),
     ignore.case = TRUE
-  ))
+  )
+  x[x %in% c("M", "m")] <- "MT"
+  return(x)
+}
+
+# Convert numeric sex chromosome codes to chromosome names
+#
+# In other species 23-25 can be autosomes, so codes are converted only when
+# every chromosome is a bare number no larger than `max.code`.
+#
+# @param x A vector of chromosome names
+# @param codes Named character vector mapping codes to chromosome names
+# @param max.code Largest chromosome number expected in human data using
+# this coding
+#
+# @return A character vector of chromosome names
+#
+RecodeNumericChromosomes <- function(x, codes, max.code) {
+  x <- as.character(x = x)
+  present <- unique(x = x[!is.na(x = x)])
+  is.code <- grepl(pattern = "^[0-9]+$", x = present)
+  if (!all(is.code) || any(as.numeric(x = present) > max.code)) {
+    return(x)
+  }
+  recode <- x %in% names(x = codes)
+  x[recode] <- codes[x[recode]]
+  return(x)
 }

@@ -14,7 +14,7 @@ features in the assay are genomic ranges.
 \section{Slots}{
 
 \describe{
-\item{\code{fragments}}{A list of \code{\link[=Fragment]{Fragment()}} objects. Each cell can be linked to
+\item{\code{fragments}}{A list of \link[=Fragment2-class]{Fragment2} objects. Each cell can be linked to
 at most one fragment file, so a cell can appear in only one of these
 objects. A fragment object holding no cell information is assumed to contain
 every cell in the assay, and so cannot be stored alongside any other
@@ -24,11 +24,11 @@ fragment object.}
 genomic annotations. This should be a GRanges object with the following
 columns:
 \itemize{
-\item tx_id: Transcript ID
-\item gene_name: Gene name
-\item gene_id: Gene ID
-\item gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")
-\item type: Annotation type (e.g. "exon", "gap")
+\item \code{tx_id}: Transcript ID
+\item \code{gene_name}: Gene name
+\item \code{gene_id}: Gene ID
+\item \code{gene_biotype}: Gene biotype (e.g. "protein_coding", "lincRNA")
+\item \code{type}: Annotation type (e.g. "exon", "gap")
 }}
 
 \item{\code{bias}}{A vector containing Tn5 integration bias information

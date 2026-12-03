@@ -9,12 +9,14 @@
 \arguments{
 \item{x}{A Fragment object}
 
-\item{cells}{Vector of cells to retain}
+\item{cells}{Vector of cells to retain. If \code{NULL}, all cells are retained.}
 
 \item{...}{Arguments passed to other methods}
 }
 \value{
-Returns a subsetted \code{\link[=Fragment]{Fragment()}} object
+Returns a subsetted \code{\link[=Fragment]{Fragment()}} object, or \code{NULL} if none of the
+requested cells are present. An object without cell information is
+returned unchanged.
 }
 \description{
 Returns a subset of a \code{\link[=Fragment]{Fragment()}} object.

@@ -4,10 +4,13 @@
 \alias{LoadLDData}
 \title{Load LD data for a lead SNP}
 \usage{
-LoadLDData(ld.file)
+LoadLDData(ld.file, ssf.chromosomes = TRUE)
 }
 \arguments{
 \item{ld.file}{Path to LD file}
+
+\item{ssf.chromosomes}{Convert the chromosome codes 23 and 24 to X and Y
+(see Details)}
 }
 \value{
 data.frame with columns: chromosome, base_pair_location, r2
@@ -20,5 +23,12 @@ Required columns: \code{chromosome}, \code{position}, \code{r2}
 
 Column matching is case-insensitive. Values should be pairwise r-squared to
 a lead SNP.
+
+Chromosome codes \code{23} and \code{24} (GWAS-SSF and PLINK coding for human data)
+are converted to \code{X} and \code{Y} to match \code{\link[=LoadGWAS]{LoadGWAS()}} when
+\code{ssf.chromosomes = TRUE} and every chromosome is a number from 1 to 26.
+Because an LD file usually covers a single locus, this check cannot
+distinguish human data from other species: set \code{ssf.chromosomes = FALSE}
+for species where chromosomes 23 and 24 are autosomes.
 }
 \concept{gwas}

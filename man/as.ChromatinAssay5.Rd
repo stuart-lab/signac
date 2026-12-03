@@ -25,20 +25,21 @@ as.ChromatinAssay5(x, ...)
 
 \item{annotation}{Genomic annotation. It must have the following columns:
 \itemize{
-\item tx_id or transcript_id: Transcript ID
-\item gene_name: Gene name
-\item gene_id: Gene ID
-\item gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")
-\item type: Annotation type (e.g. "exon", "gap")
+\item \code{tx_id} or \code{transcript_id}: Transcript ID
+\item \code{gene_name}: Gene name
+\item \code{gene_id}: Gene ID
+\item \code{gene_biotype}: Gene biotype (e.g. "protein_coding", "lincRNA")
+\item \code{type}: Annotation type (e.g. "exon", "gap")
 }}
 
 \item{fragments}{A list of \link[=Fragment2-class]{Fragment2} objects}
 
-\item{bias}{Tn5 integration bias matrix}
+\item{bias}{A named numeric vector of Tn5 insertion bias, with one element
+for every DNA hexamer}
 
 \item{motifs}{A \link[=Motif-class]{Motif} object}
 
-\item{links}{Genomic links TODO}
+\item{links}{A named list of \code{\link[InteractionSet:GInteractions]{InteractionSet::GInteractions()}} objects}
 
 \item{region.aggregation}{A named list of \link[=RegionAggregation-class]{RegionAggregation}}
 }

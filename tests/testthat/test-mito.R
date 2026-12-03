@@ -308,3 +308,318 @@ test_that("FindClonotypes clusters cells and orders features", {
     expected = rownames(x = obj)
   )
 })
+
+# Split layers -----------------------------------------------------------------
+
+test_that("AlleleFreq and IdentifyVariants use every split counts layer", {
+  data.dir <- system.file("extdata", "test_mgatk", package = "Signac")
+  mgatk <- ReadMGATK(dir = data.dir, verbose = FALSE)
+  joined <- SeuratObject::CreateAssay5Object(counts = mgatk$counts)
+  split.assay <- SplitAssayInterleaved(assay = joined)
+  expect_length(object = Layers(object = split.assay, search = "counts"), n = 2)
+  var.split <- IdentifyVariants(
+    object = split.assay, refallele = mgatk$refallele, verbose = FALSE
+  )
+  var.joined <- IdentifyVariants(
+    object = joined, refallele = mgatk$refallele, verbose = FALSE
+  )
+  expect_equal(object = var.split, expected = var.joined)
+  vars <- var.joined$variant[var.joined$n_cells_conf_detected >= 2]
+  af.split <- AlleleFreq(object = split.assay, variants = vars)
+  af.joined <- AlleleFreq(object = joined, variants = vars)
+  expect_equal(object = ncol(x = af.split), expected = ncol(x = mgatk$counts))
+  expect_equal(
+    object = LayerData(object = af.split, layer = "counts"),
+    expected = LayerData(object = af.joined, layer = "counts")
+  )
+  # Seurat object method
+  obj.split <- SeuratObject::CreateSeuratObject(counts = split.assay)
+  obj.joined <- SeuratObject::CreateSeuratObject(counts = joined)
+  expect_equal(
+    object = LayerData(
+      object = AlleleFreq(object = obj.split, variants = vars)[["alleles"]],
+      layer = "counts"
+    ),
+    expected = LayerData(
+      object = AlleleFreq(object = obj.joined, variants = vars)[["alleles"]],
+      layer = "counts"
+    )
+  )
+})
+
+test_that("ClusterClonotypes and FindClonotypes use every split data layer", {
+  skip_if_not_installed("lsa")
+  skip_if_not_installed("Seurat")
+  obj <- MakeAlleleObject()
+  Idents(object = obj) <- factor(
+    x = c("a", rep("b", 5), rep("c", 5)), levels = c("a", "b", "c")
+  )
+  split.obj <- obj
+  split.obj[["alleles"]] <- SplitAssayInterleaved(assay = obj[["alleles"]])
+  expect_length(
+    object = Layers(object = split.obj[["alleles"]], search = "data"), n = 2
+  )
+  hc.split <- ClusterClonotypes(object = split.obj)
+  hc.joined <- ClusterClonotypes(object = obj)
+  expect_equal(object = hc.split$cells$merge, expected = hc.joined$cells$merge)
+  expect_equal(
+    object = hc.split$cells$height, expected = hc.joined$cells$height
+  )
+  expect_equal(
+    object = hc.split$features$merge, expected = hc.joined$features$merge
+  )
+
+  set.seed(1)
+  clone.split <- suppressWarnings(FindClonotypes(
+    object = split.obj, k = 3, resolution = 3
+  ))
+  set.seed(1)
+  clone.joined <- suppressWarnings(FindClonotypes(
+    object = obj, k = 3, resolution = 3
+  ))
+  expect_false(anyNA(x = Idents(object = clone.split)))
+  expect_identical(
+    object = Idents(object = clone.split)[colnames(x = obj)],
+    expected = Idents(object = clone.joined)[colnames(x = obj)]
+  )
+  expect_identical(
+    object = VariableFeatures(object = clone.split, assay = "alleles"),
+    expected = VariableFeatures(object = clone.joined, assay = "alleles")
+  )
+})
+
+test_that("SparseMatrixFromBaseCounts keeps cells without counts", {
+  cells <- c(cellA = 1L, cellB = 2L, cellC = 3L)
+  # trailing cells (B, C) have no counts, and one barcode is not a cell
+  basecounts <- data.frame(
+    pos = c(1L, 3L, 2L),
+    cellbarcode = c("cellA", "cellA", "notacell"),
+    plus = c(2L, 0L, 5L),
+    minus = c(1L, 4L, 5L)
+  )
+  mats <- SparseMatrixFromBaseCounts(
+    basecounts = basecounts, cells = cells, dna.base = "A", maxpos = 5
+  )
+  fwd <- mats[[1]]
+  rev <- mats[[2]]
+  expect_equal(dim(fwd), c(5, 3))
+  expect_equal(dim(rev), c(5, 3))
+  expect_equal(colnames(fwd), names(cells))
+  expect_equal(rownames(fwd), paste("A", 1:5, "fwd", sep = "-"))
+  expect_equal(rownames(rev), paste("A", 1:5, "rev", sep = "-"))
+  expect_equal(
+    unname(as.matrix(fwd)[, "cellA"]), c(2, 0, 0, 0, 0)
+  )
+  expect_equal(
+    unname(as.matrix(rev)[, "cellA"]), c(1, 0, 4, 0, 0)
+  )
+  # counts for barcodes not in the cell table are dropped
+  expect_equal(sum(fwd[, c("cellB", "cellC")]), 0)
+  expect_equal(sum(rev[, c("cellB", "cellC")]), 0)
+  # no explicit zero is stored for the last position
+  expect_false(any(fwd@x == 0 & fwd@i == 4))
+  expect_false(any(rev@x == 0 & rev@i == 4))
+})
+
+# Input validation and matrix types -------------------------------------------
+
+test_that("IdentifyVariants does not depend on the row order of the matrix", {
+  data.dir <- system.file("extdata", "test_mgatk", package = "Signac")
+  mgatk <- ReadMGATK(dir = data.dir, verbose = FALSE)
+  expected <- IdentifyVariants(
+    object = mgatk$counts, refallele = mgatk$refallele, verbose = FALSE
+  )
+  set.seed(1)
+  shuffled <- mgatk$counts[sample(x = nrow(x = mgatk$counts)), ]
+  result <- IdentifyVariants(
+    object = shuffled, refallele = mgatk$refallele, verbose = FALSE
+  )
+  expect_equal(object = result, expected = expected)
+  cov.expected <- ComputeTotalCoverage(object = mgatk$counts, verbose = FALSE)
+  cov.shuffled <- ComputeTotalCoverage(object = shuffled, verbose = FALSE)
+  expect_equal(object = cov.shuffled, expected = cov.expected)
+})
+
+test_that("IdentifyVariants checks that refallele matches the matrix", {
+  data.dir <- system.file("extdata", "test_mgatk", package = "Signac")
+  mgatk <- ReadMGATK(dir = data.dir, verbose = FALSE)
+  expect_error(
+    IdentifyVariants(
+      object = mgatk$counts, refallele = mgatk$refallele[1:100, ],
+      verbose = FALSE
+    ),
+    regexp = "one row for each of the 16569 genome positions"
+  )
+  expect_error(
+    IdentifyVariants(
+      object = mgatk$counts, refallele = mgatk$refallele[16569:1, ],
+      verbose = FALSE
+    ),
+    regexp = "ordered by position"
+  )
+  expect_error(
+    IdentifyVariants(
+      object = mgatk$counts,
+      refallele = mgatk$refallele[, "ref", drop = FALSE],
+      verbose = FALSE
+    ),
+    regexp = "'pos' and 'ref' columns"
+  )
+  # rows that are not named <base>-<position>-<strand>
+  counts <- mgatk$counts
+  rownames(x = counts)[1] <- "unexpected"
+  expect_error(
+    IdentifyVariants(
+      object = counts, refallele = mgatk$refallele, verbose = FALSE
+    ),
+    regexp = "A-1-fwd"
+  )
+})
+
+test_that("IdentifyVariants works for one cell and a small genome", {
+  data.dir <- system.file("extdata", "test_mgatk", package = "Signac")
+  mgatk <- ReadMGATK(dir = data.dir, verbose = FALSE)
+  one.cell <- IdentifyVariants(
+    object = mgatk$counts[, 2, drop = FALSE], refallele = mgatk$refallele,
+    verbose = FALSE
+  )
+  expect_equal(
+    object = nrow(x = one.cell),
+    expected = 3 * sum(mgatk$refallele$ref != "N")
+  )
+  # the mean allele frequency of one cell is its allele frequency
+  af <- AlleleFreq(
+    object = mgatk$counts[, 2, drop = FALSE], variants = "627G>A"
+  )
+  expect_equal(
+    object = one.cell["627G>A", "mean"],
+    expected = round(x = af[1, 1], digits = 7)
+  )
+
+  # two positions (refs G and A): one variant for some letters, and no counts
+  # at all for a letter
+  rows <- unlist(x = lapply(X = c("fwd", "rev"), FUN = function(s) {
+    lapply(X = c("A", "C", "T", "G"), FUN = function(l) {
+      paste(l, 1:2, s, sep = "-")
+    })
+  }))
+  small <- IdentifyVariants(
+    object = mgatk$counts[rows, ], refallele = mgatk$refallele[1:2, ],
+    verbose = FALSE
+  )
+  expect_setequal(
+    object = small$variant,
+    expected = c("1G>A", "1G>T", "1G>C", "2A>T", "2A>C", "2A>G")
+  )
+  one.pos <- IdentifyVariants(
+    object = mgatk$counts[rows[grepl(pattern = "-1-", x = rows)], ],
+    refallele = mgatk$refallele[1, , drop = FALSE],
+    verbose = FALSE
+  )
+  expect_setequal(
+    object = one.pos$variant, expected = c("1G>A", "1G>T", "1G>C")
+  )
+  expect_true(all(is.na(x = one.pos$strand_correlation)))
+})
+
+test_that("AlleleFreq and IdentifyVariants accept dense and BPCells matrices", {
+  data.dir <- system.file("extdata", "test_mgatk", package = "Signac")
+  mgatk <- ReadMGATK(dir = data.dir, verbose = FALSE)
+  vars <- c("627G>A", "1888G>A", "1888G>C")
+  af <- AlleleFreq(object = mgatk$counts, variants = vars)
+  var.df <- IdentifyVariants(
+    object = mgatk$counts, refallele = mgatk$refallele, verbose = FALSE
+  )
+  dense <- as.matrix(x = mgatk$counts)
+  expect_equal(
+    object = AlleleFreq(object = dense, variants = vars), expected = af
+  )
+  expect_equal(
+    object = IdentifyVariants(
+      object = dense, refallele = mgatk$refallele, verbose = FALSE
+    ),
+    expected = var.df
+  )
+  skip_if_not_installed("BPCells")
+  bp <- BPCells::write_matrix_memory(mat = mgatk$counts, compress = FALSE)
+  expect_equal(
+    object = AlleleFreq(object = bp, variants = vars), expected = af
+  )
+  expect_equal(
+    object = IdentifyVariants(
+      object = bp, refallele = mgatk$refallele, verbose = FALSE
+    ),
+    expected = var.df
+  )
+})
+
+test_that("AlleleFreq errors when no variants are given", {
+  data.dir <- system.file("extdata", "test_mgatk", package = "Signac")
+  mgatk <- ReadMGATK(dir = data.dir, verbose = FALSE)
+  expect_error(
+    AlleleFreq(object = mgatk$counts, variants = character(0)),
+    regexp = "No variants supplied"
+  )
+})
+
+test_that("ReadMGATK ignores files that only resemble mgatk output", {
+  data.dir <- system.file("extdata", "test_mgatk", package = "Signac")
+  tmp <- file.path(tempdir(), "mgatk_extra_files")
+  dir.create(path = tmp, showWarnings = FALSE)
+  on.exit(expr = unlink(x = tmp, recursive = TRUE), add = TRUE)
+  file.copy(from = list.files(path = data.dir, full.names = TRUE), to = tmp)
+  writeLines(text = "x", con = file.path(tmp, "test.A.txt.gz.md5"))
+  writeLines(text = "x", con = file.path(tmp, "test.NA.txt.gz"))
+  writeLines(text = "x", con = file.path(tmp, "chrM_refAllele.txt.gz.bak"))
+  mgatk <- ReadMGATK(dir = tmp, verbose = FALSE)
+  expected <- ReadMGATK(dir = data.dir, verbose = FALSE)
+  expect_equal(object = mgatk, expected = expected)
+})
+
+test_that("ClusterClonotypes needs two clonotypes and two features", {
+  skip_if_not_installed("lsa")
+  obj <- MakeAlleleObject()
+  Idents(object = obj) <- "a"
+  expect_error(
+    object = ClusterClonotypes(object = obj),
+    regexp = "two clonotypes"
+  )
+  Idents(object = obj) <- factor(
+    x = c("a", rep("b", 5), rep("c", 5)), levels = c("a", "b", "c")
+  )
+  expect_error(
+    object = ClusterClonotypes(object = obj, features = rownames(x = obj)[1]),
+    regexp = "two features"
+  )
+})
+
+test_that("ClusterClonotypes and FindClonotypes use the features given", {
+  skip_if_not_installed("lsa")
+  skip_if_not_installed("Seurat")
+  obj <- MakeAlleleObject()
+  Idents(object = obj) <- factor(
+    x = c("a", rep("b", 5), rep("c", 5)), levels = c("a", "b", "c")
+  )
+  features <- rownames(x = obj)[1:5]
+  hc <- ClusterClonotypes(object = obj, features = features)
+  expect_setequal(object = hc$features$labels, expected = features)
+  expect_equal(object = length(x = hc$features$order), expected = 5L)
+
+  set.seed(1)
+  clones <- suppressWarnings(FindClonotypes(
+    object = obj, features = features, k = 3, resolution = 3
+  ))
+  expect_setequal(
+    object = VariableFeatures(object = clones, assay = "alleles"),
+    expected = features
+  )
+
+  # a single feature cannot be clustered
+  set.seed(1)
+  expect_error(
+    object = suppressWarnings(FindClonotypes(
+      object = obj, features = rownames(x = obj)[1], k = 3, resolution = 3
+    )),
+    regexp = "two"
+  )
+})

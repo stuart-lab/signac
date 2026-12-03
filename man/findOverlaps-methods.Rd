@@ -4,16 +4,16 @@
 \alias{findOverlaps-methods}
 \alias{findOverlaps}
 \alias{findOverlaps,Vector,GRangesAssay-method}
-\alias{findOverlaps,GRangesAssay,Vector-method}
+\alias{findOverlaps,GRangesAssay,ANY-method}
 \alias{findOverlaps,GRangesAssay,GRangesAssay-method}
 \alias{findOverlaps,Vector,Seurat-method}
-\alias{findOverlaps,Seurat,Vector-method}
+\alias{findOverlaps,Seurat,ANY-method}
 \alias{findOverlaps,Seurat,Seurat-method}
 \alias{countOverlaps,Vector,GRangesAssay-method}
 \alias{countOverlaps}
-\alias{countOverlaps,GRangesAssay,Vector-method}
+\alias{countOverlaps,GRangesAssay,ANY-method}
 \alias{countOverlaps,GRangesAssay,GRangesAssay-method}
-\alias{countOverlaps,Seurat,Vector-method}
+\alias{countOverlaps,Seurat,ANY-method}
 \alias{countOverlaps,Vector,Seurat-method}
 \alias{countOverlaps,Seurat,Seurat-method}
 \title{Find overlapping ranges for GRangesAssay objects}
@@ -25,17 +25,19 @@
   minoverlap = 0L,
   type = c("any", "start", "end", "within", "equal"),
   select = c("all", "first", "last", "arbitrary"),
-  ignore.strand = FALSE
+  ignore.strand = FALSE,
+  ...
 )
 
-\S4method{findOverlaps}{GRangesAssay,Vector}(
+\S4method{findOverlaps}{GRangesAssay,ANY}(
   query,
   subject,
   maxgap = -1L,
   minoverlap = 0L,
   type = c("any", "start", "end", "within", "equal"),
   select = c("all", "first", "last", "arbitrary"),
-  ignore.strand = FALSE
+  ignore.strand = FALSE,
+  ...
 )
 
 \S4method{findOverlaps}{GRangesAssay,GRangesAssay}(
@@ -45,7 +47,8 @@
   minoverlap = 0L,
   type = c("any", "start", "end", "within", "equal"),
   select = c("all", "first", "last", "arbitrary"),
-  ignore.strand = FALSE
+  ignore.strand = FALSE,
+  ...
 )
 
 \S4method{findOverlaps}{Vector,Seurat}(
@@ -55,17 +58,19 @@
   minoverlap = 0L,
   type = c("any", "start", "end", "within", "equal"),
   select = c("all", "first", "last", "arbitrary"),
-  ignore.strand = FALSE
+  ignore.strand = FALSE,
+  ...
 )
 
-\S4method{findOverlaps}{Seurat,Vector}(
+\S4method{findOverlaps}{Seurat,ANY}(
   query,
   subject,
   maxgap = -1L,
   minoverlap = 0L,
   type = c("any", "start", "end", "within", "equal"),
   select = c("all", "first", "last", "arbitrary"),
-  ignore.strand = FALSE
+  ignore.strand = FALSE,
+  ...
 )
 
 \S4method{findOverlaps}{Seurat,Seurat}(
@@ -75,7 +80,8 @@
   minoverlap = 0L,
   type = c("any", "start", "end", "within", "equal"),
   select = c("all", "first", "last", "arbitrary"),
-  ignore.strand = FALSE
+  ignore.strand = FALSE,
+  ...
 )
 
 \S4method{countOverlaps}{Vector,GRangesAssay}(
@@ -84,16 +90,18 @@
   maxgap = -1L,
   minoverlap = 0L,
   type = c("any", "start", "end", "within", "equal"),
-  ignore.strand = FALSE
+  ignore.strand = FALSE,
+  ...
 )
 
-\S4method{countOverlaps}{GRangesAssay,Vector}(
+\S4method{countOverlaps}{GRangesAssay,ANY}(
   query,
   subject,
   maxgap = -1L,
   minoverlap = 0L,
   type = c("any", "start", "end", "within", "equal"),
-  ignore.strand = FALSE
+  ignore.strand = FALSE,
+  ...
 )
 
 \S4method{countOverlaps}{GRangesAssay,GRangesAssay}(
@@ -102,16 +110,18 @@
   maxgap = -1L,
   minoverlap = 0L,
   type = c("any", "start", "end", "within", "equal"),
-  ignore.strand = FALSE
+  ignore.strand = FALSE,
+  ...
 )
 
-\S4method{countOverlaps}{Seurat,Vector}(
+\S4method{countOverlaps}{Seurat,ANY}(
   query,
   subject,
   maxgap = -1L,
   minoverlap = 0L,
   type = c("any", "start", "end", "within", "equal"),
-  ignore.strand = FALSE
+  ignore.strand = FALSE,
+  ...
 )
 
 \S4method{countOverlaps}{Vector,Seurat}(
@@ -120,7 +130,8 @@
   maxgap = -1L,
   minoverlap = 0L,
   type = c("any", "start", "end", "within", "equal"),
-  ignore.strand = FALSE
+  ignore.strand = FALSE,
+  ...
 )
 
 \S4method{countOverlaps}{Seurat,Seurat}(
@@ -129,15 +140,20 @@
   maxgap = -1L,
   minoverlap = 0L,
   type = c("any", "start", "end", "within", "equal"),
-  ignore.strand = FALSE
+  ignore.strand = FALSE,
+  ...
 )
 }
 \arguments{
-\item{query, subject}{A \link[=GRangesAssay-class]{GRangesAssay} object}
+\item{query, subject}{A \link[=GRangesAssay-class]{GRangesAssay} object. If \code{subject} is
+missing, overlaps of \code{query} with itself are found.}
 
 \item{maxgap, minoverlap, type, select, ignore.strand}{See
 \verb{?[findOverlaps][GenomicRanges::findOverlaps]} in the \link[GenomicRanges:GenomicRanges]{GenomicRanges} and
 \link[IRanges:IRanges]{IRanges} packages.}
+
+\item{...}{Additional arguments passed to the \link[GenomicRanges:GenomicRanges]{GenomicRanges} method,
+for example \code{drop.self} and \code{drop.redundant} when \code{subject} is missing.}
 }
 \value{
 See \code{\link[GenomicRanges:findOverlaps]{GenomicRanges::findOverlaps()}}
@@ -154,23 +170,23 @@ directly on the Seurat object.
 }
 \section{Functions}{
 \itemize{
-\item \code{findOverlaps(query = GRangesAssay, subject = Vector)}: method for GRangesAssay, Vector
+\item \code{findOverlaps(query = GRangesAssay, subject = ANY)}: method for GRangesAssay, ANY
 
 \item \code{findOverlaps(query = GRangesAssay, subject = GRangesAssay)}: method for GRangesAssay, GRangesAssay
 
 \item \code{findOverlaps(query = Vector, subject = Seurat)}: method for Vector, Seurat
 
-\item \code{findOverlaps(query = Seurat, subject = Vector)}: method for Seurat, Vector
+\item \code{findOverlaps(query = Seurat, subject = ANY)}: method for Seurat, ANY
 
 \item \code{findOverlaps(query = Seurat, subject = Seurat)}: method for Seurat, Seurat
 
 \item \code{countOverlaps(query = Vector, subject = GRangesAssay)}: method for Vector, GRangesAssay
 
-\item \code{countOverlaps(query = GRangesAssay, subject = Vector)}: method for GRangesAssay, Vector
+\item \code{countOverlaps(query = GRangesAssay, subject = ANY)}: method for GRangesAssay, ANY
 
 \item \code{countOverlaps(query = GRangesAssay, subject = GRangesAssay)}: method for GRangesAssay, GRangesAssay
 
-\item \code{countOverlaps(query = Seurat, subject = Vector)}: method for Seurat, Vector
+\item \code{countOverlaps(query = Seurat, subject = ANY)}: method for Seurat, ANY
 
 \item \code{countOverlaps(query = Vector, subject = Seurat)}: method for Vector, Seurat
 

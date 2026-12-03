@@ -56,8 +56,9 @@ chromosomes present in \code{seqlengths}.}
 \item{seqlengths}{Chromosome lengths used to define the genomic tiles. Can be
 a named numeric vector of chromosome lengths, or any object with a
 \code{seqlengths} method such as a \code{BSgenome} or \code{\link[Seqinfo:Seqinfo]{Seqinfo::Seqinfo()}} object. If
-\code{NULL}, the chromosome lengths stored in the object are used; note that these
-are frequently unset, in which case \code{seqlengths} must be supplied.}
+\code{NULL}, the chromosome lengths stored in the requested assay are used (for a
+\link[=GRangesAssay-class]{GRangesAssay} only); note that these are frequently unset, in which
+case \code{seqlengths} must be supplied.}
 
 \item{outdir}{Directory to write the output bigwig files. Defaults to the
 current working directory.}

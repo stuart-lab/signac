@@ -2,6 +2,10 @@
 #'
 NULL
 
+#' @details
+#' Additional arguments in `...` (for example `p.cutoff`, `bg` or `w`) are
+#' passed to [motifmatchr::matchMotifs()].
+#'
 #' @rdname AddMotifs
 #' @method AddMotifs default
 #' @concept motifs
@@ -45,7 +49,8 @@ AddMotifs.default <- function(
     features = object,
     pwm = pfm,
     genome = genome,
-    use.counts = FALSE
+    use.counts = FALSE,
+    ...
   )
   if (verbose) {
     message("Finding motif positions")
@@ -59,7 +64,8 @@ AddMotifs.default <- function(
     pwms = pfm,
     subject = object[obj_keep],
     out = "positions",
-    genome = genome
+    genome = genome,
+    ...
   )
   # Since motifmatchr::matchMotifs returns a GenomicRanges without seqinfo
   seqinfo(motif.positions) <- seqinfo(genome)[seqlevels(motif.positions)]
@@ -90,7 +96,8 @@ AddMotifs.GRangesAssay <- function(
     object = granges(x = object),
     genome = genome,
     pfm = pfm,
-    verbose = verbose
+    verbose = verbose,
+    ...
   )
   object <- SetAssayData(
     object = object,
@@ -158,7 +165,8 @@ AddMotifs.Seurat <- function(
     object = object[[assay]],
     genome = genome,
     pfm = pfm,
-    verbose = verbose
+    verbose = verbose,
+    ...
   )
   object <- RegionStats(
     object = object,
@@ -264,7 +272,8 @@ CreateMotifMatrix <- function(
       motif.matrix <- as(Class = "CsparseMatrix", object = motif.matrix)
     }
   }
-  rownames(motif.matrix) <- as.character(x = features)
+  # name rows as the assay features are named, without the strand
+  rownames(motif.matrix) <- as.character(x = features, ignore.strand = TRUE)
   if (is.null(x = names(x = pwm))) {
     warning(
       "No 'names' attribute found in PFMatrixList. ",
@@ -279,8 +288,10 @@ CreateMotifMatrix <- function(
   if (sum(miss_sn) > 0) {
     motif.matrix <- PadMissingFeatures(
       motif.matrix = motif.matrix,
-      feature_order = as.character(x = feature_order),
-      missing.features = as.character(x = feature_order[miss_sn])
+      feature_order = as.character(x = feature_order, ignore.strand = TRUE),
+      missing.features = as.character(
+        x = feature_order[miss_sn], ignore.strand = TRUE
+      )
     )
   }
   return(motif.matrix)
@@ -309,7 +320,7 @@ PadMissingFeatures <- function(motif.matrix, feature_order, missing.features) {
   return(motif.matrix[feature_order, , drop = FALSE])
 }
 
-#' @importFrom SeuratObject LayerData CreateAssayObject DefaultLayer as.sparse
+#' @importFrom SeuratObject CreateAssayObject as.sparse
 #' @importFrom Matrix rowSums
 #'
 #' @concept motifs
@@ -332,7 +343,6 @@ RunChromVAR.GRangesAssay <- function(
   verbose = TRUE,
   ...
 ) {
-  layer <- layer %||% DefaultLayer(object = object)
   if (!requireNamespace("chromVAR", quietly = TRUE)) {
     stop("Please install chromVAR. https://greenleaflab.github.io/chromVAR/")
   }
@@ -340,14 +350,39 @@ RunChromVAR.GRangesAssay <- function(
     stop("Please install SummarizedExperiment")
   }
   motif.matrix <- motif.matrix %||% GetMotifData(object = object, slot = "data")
-  peak.matrix <- LayerData(object = object, layer = layer)
+  # combine split layers (eg after merge()), with rows in assay feature order
+  peak.matrix <- GetLayerData(
+    object = object, layer = layer, features = rownames(x = object)
+  )
   if (inherits(x = peak.matrix, what = "IterableMatrix")) {
     peak.matrix <- as.sparse(x = peak.matrix)
   }
   idx.keep <- rowSums(x = peak.matrix) > 0
   peak.matrix <- peak.matrix[idx.keep, , drop = FALSE]
   peak.ranges <- granges(x = object)
-  peak.ranges <- peak.ranges[idx.keep]
+  peak.ranges <- peak.ranges[
+    match(x = rownames(x = peak.matrix), table = rownames(x = object))
+  ]
+  # GC content is computed from the genome, so drop peaks on sequences absent
+  # from it
+  if (is.character(x = genome)) {
+    if (!requireNamespace("BSgenome", quietly = TRUE)) {
+      stop("Please install BSgenome.
+             https://www.bioconductor.org/packages/BSgenome/")
+    }
+    genome <- BSgenome::getBSgenome(genome = genome)
+  }
+  in.genome <- as.character(x = seqnames(x = peak.ranges)) %in%
+    seqlevels(x = genome)
+  if (!all(in.genome)) {
+    warning(
+      "Removing ", sum(!in.genome), " features on sequences not present in ",
+      "the genome",
+      immediate. = TRUE
+    )
+    peak.matrix <- peak.matrix[in.genome, , drop = FALSE]
+    peak.ranges <- peak.ranges[in.genome]
+  }
   # a ChromatinAssay5 does not require the motif matrix to mirror the data
   # layer, so align on feature name rather than assuming the rows correspond
   missing.features <- setdiff(
@@ -373,8 +408,9 @@ RunChromVAR.GRangesAssay <- function(
     genome = genome
   )
   # Remove NA values https://github.com/GreenleafLab/chromVAR/issues/26
-  row.data <- data.frame(SummarizedExperiment::rowData(x = chromvar.obj))
-  row.data[is.na(x = row.data)] <- 0
+  # Only the GC bias is replaced: other columns hold the peak metadata
+  row.data <- SummarizedExperiment::rowData(x = chromvar.obj)
+  row.data$bias[is.na(x = row.data$bias)] <- 0
   SummarizedExperiment::rowData(x = chromvar.obj) <- row.data
   if (verbose) {
     message("Selecting background regions")
@@ -445,130 +481,64 @@ RunChromVAR.Seurat <- function(
 
 #' Resolve motifs sharing the same name
 #'
-#' Given a list of motifs and a quality score for each motif (lower is better),
-#' either make all names unique by appending a suffix, or retain only the
-#' best-scoring motif for each name.
-#'
-#' @param motifs A list of motif objects
-#' @param names Motif names (may contain duplicates)
-#' @param quality Numeric vector giving the quality rank of each motif, where
-#'   lower values indicate higher-quality motifs. Ties are broken by the order
-#'   the motifs appear in `motifs`.
-#' @param keep Either "all" or "best"
-#' @return The named list of motifs, in the original order
-#' @keywords internal
-#' @noRd
-ResolveMotifNames <- function(motifs, names, quality, keep = c("all", "best")) {
-  keep <- match.arg(arg = keep)
-  if (keep == "all") {
-    names(x = motifs) <- make.unique(names = names)
-    return(motifs)
-  }
-  # order by name, then quality, then original position: the first entry
-  # within each name group is the one to retain
-  idx <- order(names, quality, seq_along(along.with = names))
-  best <- idx[!duplicated(x = names[idx])]
-  best <- sort(x = best)
-  motifs <- motifs[best]
-  names(x = motifs) <- names[best]
-  return(motifs)
-}
-
-#' Parse motif IDs
-#'
-#' Extract the transcription factor name and relative motif quality from motif
-#' IDs. Both are encoded in the ID, but the encoding differs between motif
-#' collections:
+#' Either make all motif names unique by appending a suffix, or retain only
+#' the highest-quality motif for each name. Quality is read from the motif ID,
+#' whose encoding differs between motif collections:
 #'
 #' * `mode = "hocomoco"`: IDs are structured as
 #'   `<TF>.<collection>.<model index>.[<source>.]<quality>`, for example
 #'   `ALX3.H14CORE.0.SM.B` or `AHR_HUMAN.H11MO.0.B` (v11 IDs omit the source
-#'   field, so the number of fields is not fixed). The quality letter is the
-#'   final field and the model index is the third field. Per
+#'   field, so the number of fields is not fixed). Per
 #'   <https://hocomoco14.autosome.org/help>, models carry "a quality rating
 #'   from A to D where A represents motifs with the highest confidence", and
 #'   since v11 alternative motifs for a TF are "ranked from 0 (the primary
-#'   model) to 1,2,.. (the alternative motifs)", where rank 0 models "are the
-#'   most 'general' variants with the best performance across available data".
-#'   The source field, when present, is any combination of the experiment-type
-#'   abbreviations `P`, `S`, `M`, `G`, `I` and `B`.
+#'   model) to 1,2,.. (the alternative motifs)". Motifs are ranked on the
+#'   quality letter (the final field) and then the model index (the third
+#'   field).
 #' * `mode = "jaspar"`: IDs are structured as `<base ID>.<version>`, for
-#'   example `MA1104.2`. Higher versions are more recent. JASPAR IDs do not
-#'   contain the TF name, which is instead given as a separate field on the
-#'   header line.
+#'   example `MA1104.2`, and higher versions are ranked first.
 #'
-#' @param ids Character vector of motif IDs
-#' @param mode Which convention to assume, either "jaspar" or "hocomoco". IDs
-#'   that cannot be parsed under the requested convention carry no quality
-#'   information and are ranked last.
-#' @return A list with elements:
+#' Motifs whose IDs carry no quality information are ranked last, and ties
+#' are broken by the order of the motifs in `motifs`.
 #'
-#'   * `name`: the first `.`-separated field of each ID
-#'   * `ranked`: whether any quality information could be extracted
-#'   * `letter`: HOCOMOCO quality letter as an integer, or 0
-#'   * `index`: HOCOMOCO model index or negated JASPAR version, so that lower
-#'     values are always better
+#' @param motifs A list of motif objects
+#' @param names Motif names (may contain duplicates)
+#' @param ids Motif IDs
+#' @param keep Either "all" or "best"
+#' @param mode Which ID convention to assume, either "jaspar" or "hocomoco"
+#' @return The named list of motifs, in the original order
 #' @keywords internal
 #' @noRd
-ParseMotifID <- function(ids, mode = c("jaspar", "hocomoco")) {
-  mode <- match.arg(arg = mode)
+ResolveMotifNames <- function(motifs, names, ids, keep, mode) {
+  if (keep == "all") {
+    names(x = motifs) <- make.unique(names = names)
+    return(motifs)
+  }
   parts <- strsplit(x = ids, split = ".", fixed = TRUE)
-  nfield <- lengths(x = parts)
-  field <- function(i) {
-    vapply(
-      X = seq_along(along.with = parts), FUN.VALUE = character(1L),
-      FUN = function(j) {
-        pos <- if (i < 0) nfield[[j]] + 1 + i else i
-        if (pos < 1 || pos > nfield[[j]]) NA_character_ else parts[[j]][[pos]]
-      }
-    )
-  }
-  last <- field(i = -1L)
-  # quality is documented as running from A to D only, so a final field
-  # outside that range is a source abbreviation or some other convention
-  # rather than a quality rating
-  letter <- match(x = toupper(x = last), table = LETTERS[1:4])
-  index <- suppressWarnings(expr = as.numeric(x = field(i = 3L)))
-  version <- suppressWarnings(expr = as.numeric(x = last))
-  none <- rep_len(x = FALSE, length.out = length(x = ids))
-  hocomoco <- if (mode == "hocomoco") !is.na(x = letter) else none
-  jaspar <- if (mode == "jaspar") {
-    nfield >= 2 & !is.na(x = version)
-  } else {
-    none
-  }
-  list(
-    name = field(i = 1L),
-    ranked = hocomoco | jaspar,
-    letter = ifelse(test = hocomoco, yes = letter, no = 0),
-    index = ifelse(
-      test = hocomoco,
-      yes = ifelse(test = is.na(x = index), yes = Inf, no = index),
-      # higher JASPAR version is better, so negate
-      no = ifelse(test = jaspar, yes = -version, no = 0)
-    )
+  last <- vapply(
+    X = parts, FUN = function(x) rev(x = x)[1L], FUN.VALUE = character(1L)
   )
-}
-
-#' Rank motif quality from the motif ID
-#'
-#' @param ids Character vector of motif IDs
-#' @param names Motif names, used to detect whether any choice between motifs
-#'   is actually needed
-#' @param mode Which convention to assume, either "jaspar" or "hocomoco"
-#' @return Integer vector of quality ranks, where lower values are better.
-#'   IDs carrying no quality information are ranked last, and ties are broken
-#'   by the position of the ID in `ids`.
-#' @keywords internal
-#' @noRd
-MotifQuality <- function(ids, names, mode = c("jaspar", "hocomoco")) {
-  mode <- match.arg(arg = mode)
-  parsed <- ParseMotifID(ids = ids, mode = mode)
+  # lower values are better, and NA quality marks no quality information
+  if (mode == "hocomoco") {
+    # quality runs from A to D only, so a final field outside that range is a
+    # source abbreviation or some other convention rather than a rating
+    quality <- match(x = toupper(x = last), table = LETTERS[1:4])
+    index <- suppressWarnings(expr = as.numeric(x = vapply(
+      X = parts, FUN = `[`, FUN.VALUE = character(1L), 3L
+    )))
+    index[is.na(x = index)] <- Inf
+    # motifs without a quality rating are kept in file order
+    index[is.na(x = quality)] <- 0
+  } else {
+    quality <- -suppressWarnings(expr = as.numeric(x = last))
+    quality[lengths(x = parts) < 2] <- NA
+    index <- numeric(length = length(x = ids))
+  }
   # a motif has to be chosen for each duplicated name, so warn if none of the
   # IDs involved carry quality information: this usually means the wrong
   # convention was requested
   duplicated_names <- names %in% names[duplicated(x = names)]
-  if (any(duplicated_names) && !any(parsed$ranked[duplicated_names])) {
+  if (any(duplicated_names) && all(is.na(x = quality[duplicated_names]))) {
     warning(
       "No motif quality information could be read from the motif IDs using ",
       "mode = \"", mode, "\". The first motif for each name will be kept. ",
@@ -576,7 +546,11 @@ MotifQuality <- function(ids, names, mode = c("jaspar", "hocomoco")) {
       call. = FALSE
     )
   }
-  order(order(!parsed$ranked, parsed$letter, parsed$index))
+  idx <- order(names, quality, index)
+  best <- sort(x = idx[!duplicated(x = names[idx])])
+  motifs <- motifs[best]
+  names(x = motifs) <- names[best]
+  return(motifs)
 }
 
 #' Determine a motif name from its ID
@@ -620,13 +594,16 @@ MotifNameFromID <- function(ids, short_names) {
 #'   * `"all"`: retain all motifs, appending a numeric suffix to duplicated
 #'     names (`AHR`, `AHR.1`, `AHR.2`). This is the default.
 #'   * `"best"`: retain only the highest-quality motif for each name. Quality
-#'     is taken from the HOCOMOCO motif ID, using the quality letter (A is
-#'     best, D is worst) and then the model index (lower is better). For
-#'     example, `AHR.H14CORE.0.P.A` is preferred over both
+#'     is taken from the motif ID, interpreted according to `mode`. With
+#'     `mode = "hocomoco"` (the default), motifs are ranked on the quality
+#'     letter (A is best, D is worst) and then the model index (lower is
+#'     better). For example, `AHR.H14CORE.0.P.A` is preferred over both
 #'     `AHR.H14CORE.1.P.A` and `AHR.H14CORE.0.P.B`. Both the four-field v11 ID
 #'     format (`AHR_HUMAN.H11MO.0.B`) and the five-field format used from v12
-#'     onwards are recognised. Motifs with IDs that do not follow this
-#'     convention are ranked last.
+#'     onwards are recognised. With `mode = "jaspar"`, motifs are ranked on
+#'     the matrix version (higher is better), so `MA1104.2` is preferred over
+#'     `MA1104.1`. Motifs with IDs carrying no quality information are ranked
+#'     last.
 #' @param mode Which motif ID convention to use when ranking motif quality for
 #'   `keep = "best"`. Has no effect when `keep = "all"`.
 #' @return A [TFBSTools::PWMatrixList]
@@ -649,7 +626,9 @@ ReadPWM <- function(
   )
   pwm_list <- lapply(X = pwm_files, FUN = function(f) {
     lines <- readLines(con = f)
-    motif_id <- sub(pattern = "^>", replacement = "", x = lines[1])
+    motif_id <- trimws(
+      x = sub(pattern = "^>", replacement = "", x = lines[1])
+    )
     motif_name <- MotifNameFromID(ids = motif_id, short_names = short_names)
     mat <- do.call(what = rbind, args = lapply(
       X = lines[-1],
@@ -672,10 +651,8 @@ ReadPWM <- function(
     X = pwm_list, FUN = TFBSTools::ID, FUN.VALUE = character(1L)
   )
   pwm_list <- ResolveMotifNames(
-    motifs = pwm_list,
-    names = raw_names,
-    quality = MotifQuality(ids = raw_ids, names = raw_names, mode = mode),
-    keep = keep
+    motifs = pwm_list, names = raw_names, ids = raw_ids, keep = keep,
+    mode = mode
   )
   do.call(what = TFBSTools::PWMatrixList, args = pwm_list)
 }
@@ -725,7 +702,6 @@ ReadPWM <- function(
 #'   quality information can be read from the IDs. Has no effect when
 #'   `keep = "all"`.
 #' @return A [TFBSTools::PWMatrixList]
-#' @importFrom methods is
 #' @export
 #' @concept motifs
 ReadJASPAR <- function(
@@ -753,8 +729,9 @@ ReadJASPAR <- function(
     } else {
       length(x = lines)
     }
+    # trim whitespace after ">" so that "> MA0002.1 FOO" gives a non-empty ID
     header <- strsplit(
-      x = sub(pattern = "^>", replacement = "", x = lines[start]),
+      x = trimws(x = sub(pattern = "^>", replacement = "", x = lines[start])),
       split = "\\s+"
     )[[1]]
     id <- header[[1]]
@@ -772,9 +749,19 @@ ReadJASPAR <- function(
     mat <- do.call(what = rbind, args = lapply(
       X = mat_lines,
       FUN = function(x) {
-        # strip nucleotide labels and brackets (e.g. "A  [ 1 2 3 ]")
-        x <- gsub(pattern = "[A-Za-z]|\\[|\\]", replacement = "", x = x)
-        as.numeric(x = strsplit(x = trimws(x = x), split = "\\s+")[[1]])
+        # strip a leading nucleotide label and brackets (e.g. "A  [ 1 2 3 ]"),
+        # leaving numbers in scientific notation (e.g. "1.5e-04") intact
+        x <- sub(pattern = "^[A-Za-z]+\\s*:?", replacement = "", x = x)
+        x <- gsub(pattern = "\\[|\\]", replacement = " ", x = x)
+        x <- strsplit(x = trimws(x = x), split = "\\s+")[[1]]
+        vals <- suppressWarnings(expr = as.numeric(x = x))
+        if (anyNA(x = vals)) {
+          stop(
+            "Motif ", id, " contains non-numeric matrix values: ",
+            paste(x[is.na(x = vals)], collapse = ", ")
+          )
+        }
+        vals
       }
     ))
     if (nrow(x = mat) != 4) {
@@ -790,22 +777,17 @@ ReadJASPAR <- function(
     pwm <- suppressWarnings(
       expr = TFBSTools::toPWM(x = pfm, pseudocounts = pseudocount)
     )
-    if (is(object = pwm, class2 = "PWMatrix")) {
-      motifs[[length(x = motifs) + 1]] <- pwm
-      motif_names <- c(motif_names, name)
-      motif_ids <- c(motif_ids, id)
-    }
+    motifs[[length(x = motifs) + 1]] <- pwm
+    motif_names <- c(motif_names, name)
+    motif_ids <- c(motif_ids, id)
   }
   motifs <- ResolveMotifNames(
-    motifs = motifs,
-    names = motif_names,
-    quality = MotifQuality(ids = motif_ids, names = motif_names, mode = mode),
-    keep = keep
+    motifs = motifs, names = motif_names, ids = motif_ids, keep = keep,
+    mode = mode
   )
   do.call(what = TFBSTools::PWMatrixList, args = motifs)
 }
 
-globalVariables(names = "pvalue", package = "Signac")
 #' Find over-represented motifs in genomic regions
 #'
 #' Identify DNA sequence motifs that are over-represented in a set of genomic
@@ -923,6 +905,31 @@ FindMotifs <- function(
     object = object, assay = assay, slot = "motif.names"
   )
   motif.features <- rownames(x = motif.all)
+  # the test needs presence/absence, not motif counts or scores. Pattern
+  # matrices (eg ngCMatrix) are binary and have no x slot
+  motif.values <- if (is(object = motif.all, class2 = "nMatrix")) {
+    logical(length = 0L)
+  } else if (is(object = motif.all, class2 = "sparseMatrix")) {
+    slot(object = motif.all, name = "x")
+  } else {
+    as.vector(x = motif.all)
+  }
+  if (!all(motif.values %in% c(0, 1))) {
+    warning(
+      "The motif matrix is not binary. Motifs will be counted as present ",
+      "in a feature when the matrix entry is greater than zero",
+      immediate. = TRUE
+    )
+    motif.all <- motif.all > 0
+  }
+
+  if (anyDuplicated(x = features) > 0) {
+    warning(
+      "Removing ", sum(duplicated(x = features)), " duplicated features",
+      immediate. = TRUE
+    )
+    features <- unique(x = features)
+  }
 
   # features and background must correspond to rows of the motif matrix.
   # ChromatinAssay5 does not require the motif matrix to mirror the data layer,
@@ -962,11 +969,17 @@ FindMotifs <- function(
     if (length(x = missing.features) > 0) {
       warning(
         "The following features were not found in the assay: ",
-        missing.features,
+        paste(missing.features, collapse = ", "),
         "\nRemoving missing features",
         immediate. = TRUE
       )
       features <- intersect(x = features, y = rownames(x = meta.feature))
+    }
+    if (length(x = features) == 0) {
+      stop(
+        "No query features are present in the assay feature metadata, ",
+        "so a matched background cannot be selected"
+      )
     }
     mf.query <- meta.feature[features, , drop = FALSE]
 
@@ -976,12 +989,19 @@ FindMotifs <- function(
     background <- MatchRegionStats(
       meta.feature = mf.choose,
       query.feature = mf.query,
-      regions = features,
       n = background,
       verbose = verbose,
       ...
     )
   } else {
+    if (anyDuplicated(x = background) > 0) {
+      warning(
+        "Removing ", sum(duplicated(x = background)),
+        " duplicated background features",
+        immediate. = TRUE
+      )
+      background <- unique(x = background)
+    }
     missing.bg <- setdiff(x = background, y = motif.features)
     if (length(x = missing.bg) > 0) {
       warning(
@@ -1054,13 +1074,9 @@ FindMotifs <- function(
     p.adjust = p.adjust(p = p.list, method = p.adjust.method),
     stringsAsFactors = FALSE
   )
-  if (nrow(x = results) == 0) {
-    return(results)
-  } else {
-    return(results[
-      order(results$pvalue, -results$fold.enrichment),
-    ])
-  }
+  return(results[
+    order(results$pvalue, -results$fold.enrichment),
+  ])
 }
 
 #' @param name A vector of motif names

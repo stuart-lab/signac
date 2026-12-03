@@ -54,8 +54,8 @@ jobs:
       fail-fast: false
       matrix:
         config:
-          - { os: ubuntu-latest, r: 'release', bioc: '3.22', cont: "bioconductor/bioconductor_docker:RELEASE_3_22", rspm: "https://packagemanager.posit.co/cran/__linux__/focal/latest" }
-          - { os: ubuntu-latest, r: 'devel', bioc: '3.23', cont: "bioconductor/bioconductor_docker:devel", rspm: "https://packagemanager.posit.co/cran/__linux__/focal/latest" }
+          - { os: ubuntu-latest, r: 'release', bioc: '3.24', cont: "bioconductor/bioconductor_docker:RELEASE_3_24", rspm: "https://packagemanager.posit.co/cran/__linux__/noble/latest" }
+          - { os: ubuntu-latest, r: 'devel', bioc: '3.25', cont: "bioconductor/bioconductor_docker:devel", rspm: "https://packagemanager.posit.co/cran/__linux__/noble/latest" }
 
 
     env:
@@ -148,12 +148,27 @@ jobs:
           key: ${{ env.cache-version }}-${{ runner.os }}-bioc-${{ matrix.config.bioc }}-${{ hashFiles('.github/depends.Rds') }}
           restore-keys: ${{ env.cache-version }}-${{ runner.os }}-bioc-${{ matrix.config.bioc }}-
 
+      ## pak detects the container's OS release (remotes::system_requirements()
+      ## only supports Ubuntu releases up to 22.04)
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
-          sysreqs=$(Rscript -e 'cat("apt-get update -y && apt-get install -y", paste(gsub("apt-get install -y ", "", remotes::system_requirements("ubuntu", "22.04")), collapse = " "))')
-          echo $sysreqs
-          sudo -s eval "$sysreqs"
+          install.packages(
+            "pak",
+            repos = sprintf(
+              "https://r-lib.github.io/p/pak/stable/%s/%s/%s",
+              .Platform$pkgType, R.Version()$os, R.Version()$arch
+            )
+          )
+          sysreqs <- pak::pkg_sysreqs("local::.", dependencies = NA)
+          print(sysreqs)
+          cmds <- c(
+            sysreqs$pre_install, sysreqs$install_scripts, sysreqs$post_install
+          )
+          for (cmd in cmds) {
+            if (system(cmd) != 0) stop("Failed to run: ", cmd)
+          }
+        shell: Rscript {0}
 
       - name: Install BiocManager
         run: |
@@ -188,9 +203,8 @@ jobs:
           remotes::install_local(repos = BiocManager::repositories(), build_vignettes = TRUE, upgrade = TRUE, dependencies = TRUE)
 
           ## For running the checks
-          message(paste('****', Sys.time(), 'installing rcmdcheck and BiocCheck ****'))
+          message(paste('****', Sys.time(), 'installing rcmdcheck ****'))
           remotes::install_cran("rcmdcheck")
-          BiocManager::install("BiocCheck")
         shell: Rscript {0}
 
       - name: Install BiocGenerics

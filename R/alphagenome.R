@@ -158,11 +158,15 @@ atlas.cache <- new.env(parent = emptyenv())
 # @param api.key API key supplied by the user, or NULL
 # @return A non-empty API key string
 AlphaGenomeAPIKey <- function(api.key = NULL) {
-  api.key <- api.key %||% Sys.getenv("ALPHA_GENOME_API_KEY")
-  if (!nzchar(x = api.key)) {
-    api.key <- Sys.getenv("ALPHAGENOME_API_KEY")
+  if (is.null(x = api.key)) {
+    api.key <- Sys.getenv("ALPHA_GENOME_API_KEY")
+    if (!nzchar(x = api.key)) {
+      api.key <- Sys.getenv("ALPHAGENOME_API_KEY")
+    }
   }
-  if (!is.character(x = api.key) || length(x = api.key) != 1 || !nzchar(x = api.key)) {
+  # nzchar(NA) is TRUE
+  if (!is.character(x = api.key) || length(x = api.key) != 1 ||
+      is.na(x = api.key) || !nzchar(x = api.key)) {
     stop(
       "An AlphaGenome API key is required. Supply it using the api.key ",
       "argument or set the ALPHA_GENOME_API_KEY environment variable. ",
@@ -211,11 +215,9 @@ AtlasAnnDataToDataFrame <- function(ad, scorer = "score") {
   avi <- reticulate::py_to_r(x = AtlasHelper()$variants_to_frame(ad))
   avi <- as.data.frame(x = avi, stringsAsFactors = FALSE)
   avi[["position"]] <- as.integer(x = avi[["position"]])
-  avi[["chromosome"]] <- as.character(x = avi[["chromosome"]])
   avi[["ref"]] <- as.character(x = avi[["ref"]])
   avi[["alt"]] <- as.character(x = avi[["alt"]])
   avi <- cbind(avi, as.data.frame(x = scores, stringsAsFactors = FALSE))
-  rownames(x = avi) <- NULL
   avi <- avi[order(avi[["position"]], avi[["alt"]]), , drop = FALSE]
   rownames(x = avi) <- NULL
   return(avi)
@@ -526,9 +528,6 @@ QueryAtlas <- function(
   verbose = TRUE
 ) {
   ValidateAtlasQuery(max.workers, max.retries)
-  if (length(x = region) != 1) {
-    stop("region must describe a single genomic range")
-  }
   chromosome <- as.character(x = seqnames(x = region))
   if (verbose) {
     message(
@@ -566,7 +565,10 @@ QueryAtlas <- function(
       ". Use ListAtlasScorers() to see the available scorer names."
     )
   }
-  return(AtlasAnnDataToDataFrame(ad = ad, scorer = scorer))
+  avi <- AtlasAnnDataToDataFrame(ad = ad, scorer = scorer)
+  # use the chromosome name as supplied, whatever naming style the Atlas uses
+  avi[["chromosome"]] <- rep_len(x = chromosome, length.out = nrow(x = avi))
+  return(avi)
 }
 
 # Query the Atlas, reusing cached results for parts of the region already
@@ -576,7 +578,7 @@ QueryAtlas <- function(
 # @param cache Use the session cache
 # @return A data.frame of variants in the region
 #' @importFrom GenomicRanges GRanges reduce setdiff start end
-#' @importFrom IRanges IRanges
+#' @importFrom IRanges IRanges ranges
 #' @importFrom data.table rbindlist
 QueryAtlasCached <- function(
   client,
@@ -585,15 +587,15 @@ QueryAtlasCached <- function(
   cache = TRUE,
   ...
 ) {
+  ValidateAtlasScorer(scorer = scorer)
   if (!cache) {
     return(QueryAtlas(client = client, region = region, scorer = scorer, ...))
   }
-  if (length(x = region) != 1) {
-    stop("region must describe a single genomic range")
-  }
   chromosome <- as.character(x = seqnames(x = region))
+  # key the cache without the "chr" prefix so that "1" and "chr1" share results
+  chrom.key <- NormalizeChromosome(x = chromosome)
   region <- GRanges(
-    seqnames = chromosome,
+    seqnames = chrom.key,
     ranges = IRanges(start = start(x = region), end = end(x = region))
   )
   entry <- atlas.cache[[scorer]]
@@ -605,7 +607,8 @@ QueryAtlasCached <- function(
     fetched <- lapply(
       X = seq_len(length.out = length(x = missing)),
       FUN = function(i) {
-        QueryAtlas(client = client, region = missing[i], scorer = scorer, ...)
+        query <- GRanges(seqnames = chromosome, ranges = ranges(x = missing[i]))
+        QueryAtlas(client = client, region = query, scorer = scorer, ...)
       }
     )
     pieces <- c(list(entry$data), fetched)
@@ -617,10 +620,12 @@ QueryAtlasCached <- function(
     entry$covered <- reduce(x = c(entry$covered, missing))
     atlas.cache[[scorer]] <- entry
   }
-  keep <- entry$data[["chromosome"]] == chromosome &
+  keep <- NormalizeChromosome(x = entry$data[["chromosome"]]) == chrom.key &
     entry$data[["position"]] >= start(x = region) &
     entry$data[["position"]] <= end(x = region)
   avi <- entry$data[keep, , drop = FALSE]
+  # cached rows may have been fetched under the other naming style
+  avi[["chromosome"]] <- rep_len(x = chromosome, length.out = nrow(x = avi))
   avi <- avi[order(avi[["position"]], avi[["alt"]]), , drop = FALSE]
   rownames(x = avi) <- NULL
   return(avi)
@@ -705,5 +710,16 @@ ValidateAtlasQuery <- function(max.workers, max.retries) {
         value < minimum[[name]]) {
       stop(name, " must be a finite integer of at least ", minimum[[name]])
     }
+  }
+}
+
+# Check that a scorer name is a single non-empty string
+ValidateAtlasScorer <- function(scorer) {
+  if (!is.character(x = scorer) || length(x = scorer) != 1 ||
+      is.na(x = scorer) || !nzchar(x = scorer)) {
+    stop(
+      "scorer must be a single scorer name. Use ListAtlasScorers() to see ",
+      "the available scorer names."
+    )
   }
 }

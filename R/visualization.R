@@ -3,7 +3,10 @@
 #'
 NULL
 
-globalVariables(names = c("bin", "score", "bw"), package = "Signac")
+globalVariables(
+  names = c("bin", "score", "bw", "position"),
+  package = "Signac"
+)
 #' Plot multiple coverage plots
 #' @param object A [SeuratObject::Seurat] object
 #' @param regions List of genes or a
@@ -30,7 +33,8 @@ globalVariables(names = c("bin", "score", "bw"), package = "Signac")
 #' @param assay Name of the assay to plot. If a list of assays is provided,
 #' data from each assay will be shown overlaid on each track. The first assay in
 #' the list will define the assay used for gene annotations, links, and peaks
-#' (if shown). The order of assays given defines the plotting order.
+#' (if shown). The order of assays given defines the plotting order. If NULL,
+#' use the default assay.
 #' @param split.assays When plotting data from multiple assays, display each
 #' assay as a separate track. If FALSE, data from different assays are overlaid
 #' on a single track with transparency applied.
@@ -80,8 +84,9 @@ globalVariables(names = c("bin", "score", "bw"), package = "Signac")
 #' and a longer period of time needed to draw the plot.
 #' @param scale.factor Scaling factor for track height. If
 #' NULL (default), use the median group scaling factor
-#' determined by total number of fragments sequences in each
-#' group.
+#' determined by the total number of counts (`nCount_`
+#' metadata column for the assay) in each group, using only
+#' the cells included in the plot.
 #' @param ymax Maximum value for Y axis. Can be one of:
 #'  - `NULL`: set to the highest value among all the tracks
 #' (default)
@@ -90,7 +95,11 @@ globalVariables(names = c("bin", "score", "bw"), package = "Signac")
 #' maximum value in the data). This can help remove the effect
 #' of extreme values that may otherwise distort the scale.
 #'  - numeric: manually define a Y-axis limit
-#' @param window Smoothing window size
+#'
+#' A `qXX` value is also applied to each bigWig track, relative to that
+#' track's own data. A numeric value applies to the coverage tracks only.
+#' @param window Smoothing window size. Use `NA` or `NULL` for no smoothing.
+#' The window is limited to half the width of the region.
 #' @param bigwig A named list or named character vector of bigWig file paths to
 #' plot data from. Files can be remotely hosted. The name of each element
 #' determines the y-axis label given to the track.
@@ -110,10 +119,12 @@ globalVariables(names = c("bin", "score", "bw"), package = "Signac")
 #' @param links Character vector containing the keys of link 
 #' information present in the assay to display. Default is 
 #' "linkpeaks" which is the default key for peak-gene links 
-#' stored using the [LinkPeaks()] function. If `NULL`, links
-#' will not be displayed. Color gradient will take into account 
-#' all links in `regions` and a common legend will be shown.
+#' stored using the [LinkPeaks()] function. If `NULL` or `FALSE`, links
+#' will not be displayed. `TRUE` is the same as "linkpeaks". Color gradient
+#' will take into account all links in `regions` and a common legend will be
+#' shown.
 #' @return Returns a ggplot object
+#' @importFrom patchwork wrap_plots plot_layout guide_area plot_annotation
 #' @export
 #' @concept visualization
 MultiCoveragePlot <- function(
@@ -123,7 +134,7 @@ MultiCoveragePlot <- function(
   extend.upstream = NULL,
   extend.downstream = NULL,
   region.highlight = NULL,
-  assay = "peaks",
+  assay = NULL,
   assay.scale = "common",
   split.assays = FALSE,
   annotation = TRUE,
@@ -172,10 +183,9 @@ MultiCoveragePlot <- function(
   }
 
   # check assay
-  cells <- cells %||% Cells(x = object)
   assay <- assay %||% DefaultAssay(object = object)
   if (!inherits(x = assay, what = "list")) {
-    assay <- list(assay)
+    assay <- as.list(x = assay)
   }
   lapply(X = assay, FUN = function(x) {
     if (!inherits(x = object[[x]], what = "ChromatinAssay5")) {
@@ -183,13 +193,25 @@ MultiCoveragePlot <- function(
     }
   })
 
+  links <- CheckLinks(links = links)
+
+  # a GRanges cannot be indexed with [[
+  if (inherits(x = regions, what = "GRanges")) {
+    regions <- as.list(x = split(x = regions, f = seq_along(regions)))
+  }
+
   # check if requested link key is present. An empty set of links produces no
   # link track (LinkPlot returns NULL), so treat it as absent: the shared
   # link colour scale below is then only added when every region ends with a
   # link track
   if (!is.null(links)) {
     obj.links <- Links(object = object[[assay[[1]]]])
-    if (is.null(obj.links) || length(x = obj.links[[links]]) == 0) {
+    links <- links[vapply(
+      X = links,
+      FUN = function(x) length(x = obj.links[[x]]) > 0,
+      FUN.VALUE = logical(length = 1)
+    )]
+    if (length(x = links) == 0) {
       links <- NULL
     }
   }
@@ -205,43 +227,23 @@ MultiCoveragePlot <- function(
     region.to.highlight <- vector("list", length(regions))
   }
 
-  # get plotting regions from regions
-  regions.to.plot <- c()
-  for (i in seq_along(regions)) {
-    regions.to.plot[[i]] <- FindRegion(
-      object = object,
-      region = regions[[i]],
-      assay = assay[[1]]
-    )
-  }
-
   # get additional ranges from ranges_list
-  if (!is.null(ranges_list)) {
-    if (is(ranges_list, "GRanges")) {
-      ranges.to.plot <- vector("list", length(regions))
-      for (i in seq_along(ranges.to.plot)) {
-        ranges.to.plot[[i]] <- ranges_list
-      }
-    } else if (is(ranges_list, "list")) {
-      stopifnot(
-        "ranges_list must be a list of the same length as regions" =
-          length(ranges_list) == length(regions)
-      )
-      for (i in seq_along(ranges_list)) {
-        if (is.null(ranges_list[[i]])) {
-          ranges_list[[i]] <- GRanges()
-        }
-      }
-      ranges.to.plot <- ranges_list
-    } else {
-      stop(
-        "Invalid ranges_list, choose either a single ",
-        "GRanges object to plot for every plot or a ",
-        "list of GRanges objects for each plot"
-      )
-    }
+  if (is.null(x = ranges_list) || is(ranges_list, "GRanges")) {
+    ranges.to.plot <- rep(x = list(ranges_list), times = length(x = regions))
+  } else if (is(ranges_list, "list")) {
+    stopifnot(
+      "ranges_list must be a list of the same length as regions" =
+        length(ranges_list) == length(regions)
+    )
+    ranges.to.plot <- lapply(X = ranges_list, FUN = function(x) {
+      x %||% GRanges()
+    })
   } else {
-    ranges.to.plot <- vector("list", length(regions))
+    stop(
+      "Invalid ranges_list, choose either a single ",
+      "GRanges object to plot for every plot or a ",
+      "list of GRanges objects for each plot"
+    )
   }
 
   # check region_names
@@ -251,24 +253,21 @@ MultiCoveragePlot <- function(
   }
 
   # upstream/downstream extension
-  if (is.null(extend.upstream)) {
-    extend.upstream <- rep(0, length(regions))
-  } else if (length(extend.upstream) == 1) {
-    extend.upstream <- rep(extend.upstream, length(regions))
+  extend.upstream <- extend.upstream %||% 0
+  if (length(x = extend.upstream) == 1) {
+    extend.upstream <- rep(x = extend.upstream, times = length(x = regions))
   }
-  if (length(extend.upstream) != length(regions)) {
+  if (length(x = extend.upstream) != length(x = regions)) {
     stop(
       "Supplied region list and extend.upstream ",
       "vector differ in length."
     )
   }
-
-  if (is.null(extend.downstream)) {
-    extend.downstream <- rep(0, length(regions))
-  } else if (length(extend.downstream) == 1) {
-    extend.downstream <- rep(extend.downstream, length(regions))
+  extend.downstream <- extend.downstream %||% 0
+  if (length(x = extend.downstream) == 1) {
+    extend.downstream <- rep(x = extend.downstream, times = length(x = regions))
   }
-  if (length(extend.downstream) != length(regions)) {
+  if (length(x = extend.downstream) != length(x = regions)) {
     stop(
       "Supplied region list and extend.downstream ",
       "vector differ in length."
@@ -277,11 +276,10 @@ MultiCoveragePlot <- function(
 
   # call SingleCoveragePlot
   single.plots <- c()
-  region.names_list <- as.list(region_names)
-  for (i in seq_along(regions.to.plot)) {
+  for (i in seq_along(regions)) {
     single.plots[[i]] <- SingleCoveragePlot(
       object = object,
-      region = regions.to.plot[[i]],
+      region = regions[[i]],
       extend.upstream = extend.upstream[[i]],
       extend.downstream = extend.downstream[[i]],
       region.highlight = region.to.highlight[[i]],
@@ -333,6 +331,22 @@ MultiCoveragePlot <- function(
     }
     return(value)
   }
+  # a nested patchwork as the last track (several link keys, or several
+  # bigWig types) leaves a filler as the top-level plot of the combined plot,
+  # so the last track is then at n.tracks(p) - 1
+  is.filler <- function(p) {
+    return(
+      inherits(x = p, what = "patchwork") &&
+        inherits(x = p, what = "plot_filler")
+    )
+  }
+  # regions without links have no link track
+  is.link.plot <- function(p) {
+    cols <- colnames(x = p$data)
+    return(
+      "score" %in% cols && !("bw" %in% cols) && is.numeric(x = p$data$score)
+    )
+  }
   # position of the bigWig track among the tracks of a combined plot, or NA
   # if no bigWig track was produced. The bigWig track follows the coverage
   # track and, if shown, the pseudobulk track
@@ -360,123 +374,70 @@ MultiCoveragePlot <- function(
     FUN.VALUE = integer(length = 1)
   )
 
-  # rearrange plots
-  arranged.plots <- c()
+  # move region name to title and range to subtitle, and remove legends
   for (i in seq_along(single.plots)) {
-    if (n_plots[[i]] > 1) {
-      ## coverage.track
-      covplot <- single.plots[[i]]$patches$plots[[1]]
-
-      y_label <- covplot@labels$y
-      range <- sub(".*range ([^)]*).*", "\\1", y_label)
-      if (i == 1) {
-        range <- paste0(range, " (range)")
-      }
-
-      # move region name to title, range to subtitle
-      covplot <- covplot +
-        labs(
-          title = if (!is.null(region_names)) {
-            region.names_list[[i]]
-          },
-          subtitle = range
-        ) +
-        theme(
-          plot.title = element_text(
-            size = title_size, hjust = 0.5
-          ),
-          plot.subtitle = element_text(
-            size = subtitle_size, hjust = 1
-          )
-        )
-
-      # adjust y axis label
-      covplot@labels$y <- "Normalized accessibility"
-
-      if (!is.null(links)) {
-        covplot <- covplot + guides(color = "none", fill = "none")
-      }
-        
-      single.plots[[i]]$patches$plots[[1]] <- covplot
-
-      # remove any plot legends
-      for (j in seq_len(length.out = n_plots[[i]] - 1)) {
-        currentplot <- single.plots[[i]]$patches$plots[[j]]
-        currentplot <- currentplot + theme(
-          legend.position = "none"
-        )
-        single.plots[[i]]$patches$plots[[j]] <- currentplot
-      }
-      single.plots[[i]] <- single.plots[[i]] + theme(
-        legend.position = "none"
-      )
-
-    } else {
-      y_label <- single.plots[[i]]@labels$y
-      range <- sub(".*range ([^)]*).*", "\\1", y_label)
-      if (i == 1) {
-        range <- paste0(range, " (range)")
-      }
-
-      # adjust covplot title, subtitle
-      single.plots[[i]] <- single.plots[[i]] +
-        labs(
-          title = if (!is.null(region_names)) {
-            region.names_list[[i]]
-          },
-          subtitle = range
-        ) +
-        theme(
-          plot.title = element_text(
-            size = title_size, hjust = 0.5
-          ),
-          plot.subtitle = element_text(
-            size = subtitle_size, hjust = 1
-          )
-        )
-
-      # adjust y axis label
-      single.plots[[i]]@labels$y <- "Normalized accessibility"
+    p <- single.plots[[i]]
+    covplot <- get.track(p = p, j = 1)
+    range <- sub(".*range ([^)]*).*", "\\1", covplot@labels$y)
+    if (i == 1) {
+      range <- paste0(range, " (range)")
     }
-
-    arranged.plots[[i]] <- single.plots[[i]]
+    covplot <- covplot +
+      labs(title = region_names[[i]], subtitle = range) +
+      theme(
+        plot.title = element_text(size = title_size, hjust = 0.5),
+        plot.subtitle = element_text(size = subtitle_size, hjust = 1)
+      )
+    covplot@labels$y <- "Normalized accessibility"
+    p <- set.track(p = p, j = 1, value = covplot)
+    if (n_plots[[i]] > 1) {
+      p <- p & theme(legend.position = "none")
+    }
+    single.plots[[i]] <- p
   }
 
   # remove y axis text from 2nd plot on
-  for (i in seq_len(max(0, length(arranged.plots) - 1)) + 1) {
+  # the last track keeps its x axis line
+  last.theme <- theme(
+    axis.title.y = element_blank(),
+    strip.text.y.left = element_blank(),
+    strip.background = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.line.y = element_blank()
+  )
+  for (i in seq_along(single.plots)[-1]) {
     for (j in seq_len(length.out = n_plots[[i]] - 1)) {
-      currentplot <- arranged.plots[[i]]$patches$plots[[j]]
-      currentplot <- currentplot + theme(
-        axis.title.y = element_blank(),
-        strip.text.y.left = element_blank(),
-        axis.text.y = element_blank(),
-        strip.background = element_blank(),
-        axis.ticks.y = element_blank(),
-        line = element_blank()
-      )
-
-      arranged.plots[[i]]$patches$plots[[j]] <- currentplot
+      currentplot <- single.plots[[i]]$patches$plots[[j]]
+      if (inherits(x = currentplot, what = "patchwork")) {
+        # a nested patchwork (link or bigWig tracks) is the last track
+        currentplot <- currentplot & last.theme
+      } else {
+        currentplot <- currentplot + theme(
+          axis.title.y = element_blank(),
+          strip.text.y.left = element_blank(),
+          axis.text.y = element_blank(),
+          strip.background = element_blank(),
+          axis.ticks.y = element_blank(),
+          line = element_blank()
+        )
+      }
+      single.plots[[i]]$patches$plots[[j]] <- currentplot
     }
-    arranged.plots[[i]] <- arranged.plots[[i]] + theme(
-      axis.title.y = element_blank(),
-      strip.text.y.left = element_blank(),
-      strip.background = element_blank(),
-      axis.ticks.y = element_blank(),
-      axis.line.y = element_blank()
-    )
+    single.plots[[i]] <- single.plots[[i]] + last.theme
   }
 
   ## move bigwig plot range to sub title
-  for (i in seq_along(arranged.plots)) {
+  for (i in seq_along(single.plots)) {
     if (is.na(x = bw_idx[[i]])) {
       next
     }
-    bwplot <- get.track(p = arranged.plots[[i]], j = bw_idx[[i]])
+    bwplot <- get.track(p = single.plots[[i]], j = bw_idx[[i]])
 
     # get min max range for bigwig plot
-    max_range <- max(bwplot@data$score)
-    min_range <- min(bwplot@data$score)
-    bw_range <- paste0(min_range, " - ", round(max_range))
+    # keep significant digits, so that a small range is not shown as "0 - 0"
+    max_range <- signif(x = max(bwplot@data$score), digits = 3)
+    min_range <- signif(x = min(bwplot@data$score), digits = 3)
+    bw_range <- paste0(min_range, " - ", max_range)
     if (i == 1) {
       bw_range <- paste0(bw_range, " (score range)")
     }
@@ -491,67 +452,76 @@ MultiCoveragePlot <- function(
         axis.text.y = element_blank()
       )
 
-    arranged.plots[[i]] <- set.track(
-      p = arranged.plots[[i]], j = bw_idx[[i]], value = bwplot
+    single.plots[[i]] <- set.track(
+      p = single.plots[[i]], j = bw_idx[[i]], value = bwplot
     )
   }
-  
+
   ## make common legend for links
   if (!is.null(links)) {
-    # get global score range. The link track is the last track, but it is not
-    # produced for regions without links
-    max_score <- 0
-    min_score <- 0
-    for (i in seq_along(arranged.plots)) {
-      scores <- arranged.plots[[i]]@data$score
-      if (length(x = scores) > 0 && is.numeric(x = scores)) {
-        max_score <- max(max(scores), max_score)
-        min_score <- min(min(scores), min_score)
+    # the link plots are the last track, or every plot of a nested last track
+    scores <- unlist(x = lapply(X = single.plots, FUN = function(p) {
+      last <- get.track(p = p, j = n.tracks(p = p) - is.filler(p = p))
+      plots <- if (is.filler(p = p)) {
+        c(last$patches$plots, list(last))
+      } else {
+        list(last)
       }
-    }
-
-    # adjust color gradient
-    for (i in seq_along(arranged.plots)) {
-      arranged.plots[[i]] <- arranged.plots[[i]] +
+      return(lapply(
+        X = Filter(f = is.link.plot, x = plots),
+        FUN = function(x) x$data$score
+      ))
+    }))
+    add.link.scale <- function(x) {
+      if (!is.link.plot(p = x)) {
+        return(x)
+      }
+      x <- x +
         scale_color_gradient2(
           low = "red", mid = "grey", high = "blue",
-          limits = c(min_score, max_score),
-          n.breaks = 3)
-
-      arranged.plots[[i]] <- arranged.plots[[i]] +
+          limits = c(min(scores, 0), max(scores, 0)),
+          n.breaks = 3
+        ) +
         theme(legend.position = "right")
+      return(x)
+    }
+    for (i in seq_along(single.plots)) {
+      p <- single.plots[[i]]
+      j <- n.tracks(p = p) - is.filler(p = p)
+      last <- get.track(p = p, j = j)
+      if (is.filler(p = p)) {
+        last$patches$plots <- lapply(
+          X = last$patches$plots,
+          FUN = add.link.scale
+        )
+      }
+      single.plots[[i]] <- set.track(
+        p = p, j = j, value = add.link.scale(x = last)
+      )
     }
   }
 
   # adjust plot text, dimensions & add grid lines
-  for (i in seq_along(arranged.plots)) {
-    # remove chr position numbers
-    arranged.plots[[i]] <- arranged.plots[[i]] + theme(
-      axis.text.x = element_blank()
+  for (i in seq_along(single.plots)) {
+    # change x axis text to chr start-end. Use the axis limits, as smoothing
+    # and downsampling drop positions from the data
+    p <- single.plots[[i]]
+    xrange <- get.track(p = p, j = 1)$scales$get_scales("x")$limits
+    startpos <- format(x = xrange[[1]], scientific = FALSE)
+    endpos <- format(x = xrange[[2]], scientific = FALSE)
+    j <- n.tracks(p = p) - is.filler(p = p)
+    bottom <- get.track(p = p, j = j) + theme(
+      axis.text.x = element_blank(),
+      axis.title.x.bottom = element_text(size = coords_size, hjust = 0.5)
     )
-
-    # change x axis text to chr start-end
-    covdata <- get.track(p = arranged.plots[[i]], j = 1)$data
-    startpos <- min(covdata$position)
-    endpos <- max(covdata$position)
-
-    x_label <- arranged.plots[[i]]@labels$x
-    chrpos <- sub(" position \\(bp\\)", "", x_label)
-    arranged.plots[[i]]@labels$x <- paste0(
-      chrpos, "\n", startpos, "-\n", endpos
-    )
-
-    # change font size
-    arranged.plots[[i]] <- arranged.plots[[i]] + theme(
-      axis.title.x.bottom = element_text(
-        size = coords_size, hjust = 0.5
-      )
-    )
+    chrpos <- sub(" position \\(bp\\)", "", bottom@labels$x)
+    bottom@labels$x <- paste0(chrpos, "\n", startpos, "-\n", endpos)
+    single.plots[[i]] <- set.track(p = p, j = j, value = bottom)
   }
 
   # combine plots
   multi.plot <- wrap_plots(
-    arranged.plots, ncol = length(arranged.plots)
+    single.plots, ncol = length(single.plots)
   ) &
     theme(
       axis.line.y = element_line(
@@ -560,13 +530,17 @@ MultiCoveragePlot <- function(
       plot.margin = margin(2, 0, 2, 0, "pt")
     )
 
+  # place the collected link legend at the bottom of the guide area. Using `&`
+  # would override legend.position = "none" on the other tracks
   if (!is.null(links)) {
     multi.plot <- (multi.plot | guide_area()) +
-      plot_layout(guides = "collect", widths = c(15, 1)) & 
-      theme(
-        legend.position = "inside",
-        legend.position.inside = c(1, 0),
-        legend.justification = c(1, 0)
+      plot_layout(guides = "collect", widths = c(15, 1)) +
+      plot_annotation(
+        theme = theme(
+          legend.position = "inside",
+          legend.position.inside = c(1, 0),
+          legend.justification = c(1, 0)
+        )
       )
   }
 
@@ -592,11 +566,9 @@ MultiCoveragePlot <- function(
 #' @param y_label Y-axis label
 #' @param bigwig.scale Scaling to apply to data from different bigwig files.
 #' Can be:
-#' \itemize{
-#' \item common: plot each bigwig on a common scale (default)
-#' \item separate: plot each bigwig on a separate scale ranging from zero to the
-#' maximum value for that bigwig file within the plotted region
-#' }
+#' * "common": plot each bigwig on a common scale (default)
+#' * "separate": plot each bigwig on a separate scale ranging from zero to the
+#'   maximum value for that bigwig file within the plotted region
 #' @param ymax Maximum value for Y axis. Can be one of:
 #'  - `NULL`: set to the highest value among all the tracks (default)
 #'  - `qXX`: clip the maximum value to the XX quantile (for example, q95 will
@@ -604,11 +576,15 @@ MultiCoveragePlot <- function(
 #'  help remove the effect of extreme values that may otherwise distort the
 #'  scale.
 #'  - numeric: manually define a Y-axis limit
+#'
+#' Values above `ymax` are clipped to `ymax`. For `type = "heatmap"`, `ymax`
+#' sets the top of the colour scale.
 #' @param max.downsample Maximum amount of downsampling to apply. Corresponds to
 #' the minimum number of positions to be kept when downsampling. The
 #' downsampling rate is adaptive to the window size, but this parameter will set
 #' the minimum possible number of positions to include so that plots do not
-#' become too sparse when the window size is small.
+#' become too sparse when the window size is small. Downsampling is applied to
+#' each bigWig file separately.
 #' @param downsample.rate Fraction of positions to retain when downsampling.
 #' Retaining more positions can give a higher-resolution plot but can make the
 #' number of points large, resulting in larger file sizes when saving the plot
@@ -617,7 +593,9 @@ MultiCoveragePlot <- function(
 #' @importFrom ggplot2 ggplot aes geom_line geom_tile xlab ylab geom_area scale_fill_viridis_c scale_color_grey scale_fill_grey facet_wrap
 #' @importFrom RcppRoll roll_mean
 #' @importFrom GenomicRanges start end seqnames width
-#' @importFrom dplyr slice_sample group_by mutate ungroup
+#' @importFrom dplyr slice_sample group_by summarize ungroup
+#' @importFrom ggplot2 ylim
+#' @importFrom withr with_seed
 #' @concept visualization
 #' @return Returns a ggplot object
 #'
@@ -666,10 +644,12 @@ BigwigTrack <- function(
     extend.upstream = extend.upstream,
     extend.downstream = extend.downstream
   )
-  if (!inherits(x = region, what = "GRanges")) {
-    stop("region should be a GRanges object")
+  # a window wider than the region gives only NA values, so limit the window
+  # to half the region width
+  if (!is.null(x = smooth)) {
+    smooth <- max(1L, min(smooth, floor(x = width(x = region) / 2)))
   }
-  all.data <- data.frame()
+  all.data <- list()
   for (i in seq_along(bigwig)) {
     region_data <- rtracklayer::import(
       con = bigwig[[i]],
@@ -690,14 +670,42 @@ BigwigTrack <- function(
       file.max <- max(region_data$score, na.rm = TRUE)
       region_data$score <- region_data$score / file.max
     }
-    all.data <- rbind(all.data, region_data)
+    all.data[[i]] <- region_data
   }
+  all.data <- do.call(what = rbind, args = all.data)
   all.data$bw <- factor(x = all.data$bw, levels = names(x = bigwig))
-  window.size <- width(x = region)
-  sampling <- min(max.downsample, window.size * downsample.rate)
-  coverages <- slice_sample(.data = all.data, n = as.integer(x = sampling))
+  if (type == "heatmap") {
+    # average within bins of `smooth` bases, with each tile spanning the
+    # genomic positions in its bin
+    bin.width <- smooth %||% 1
+    all.data$bin <- (all.data$position - start(x = region)) %/% bin.width
+    coverages <- group_by(.data = all.data, bw, bin)
+    coverages <- summarize(
+      .data = coverages,
+      score = mean(x = score),
+      bin.start = min(position),
+      bin.end = max(position),
+      .groups = "drop"
+    )
+    coverages$position <- (coverages$bin.start + coverages$bin.end) / 2
+    coverages$tile.width <- coverages$bin.end - coverages$bin.start + 1
+  } else {
+    # downsample each bigWig track separately, keeping at least two positions
+    window.size <- width(x = region)
+    sampling <- max(
+      2L,
+      as.integer(x = min(max.downsample, window.size * downsample.rate))
+    )
+    coverages <- group_by(.data = all.data, bw)
+    coverages <- with_seed(
+      seed = 1234,
+      code = slice_sample(.data = coverages, n = sampling)
+    )
+    coverages <- ungroup(x = coverages)
+  }
 
-  covmax <- signif(x = max(coverages$score, na.rm = TRUE), digits = 2)
+  # round up rather than to the nearest value, so the top is never clipped
+  covmax <- SignifCeiling(x = max(coverages$score, na.rm = TRUE), digits = 2)
   if (is.null(x = ymax)) {
     ymax <- covmax
   } else if (is.character(x = ymax)) {
@@ -711,6 +719,7 @@ BigwigTrack <- function(
     ) / 100
     ymax <- covmax * percentile.use
   }
+  ymin <- min(0, min(coverages$score, na.rm = TRUE))
 
   # perform clipping
   coverages$score[coverages$score > ymax] <- ymax
@@ -718,34 +727,38 @@ BigwigTrack <- function(
   if (type == "line") {
     p <- ggplot(
       data = coverages,
-      mapping = aes(x = .data[["position"]], y = .data[["score"]], color = .data[["bw"]])
+      mapping = aes(
+        x = .data[["position"]], y = .data[["score"]], color = .data[["bw"]]
+      )
     ) +
       geom_line() +
       facet_wrap(facets = ~bw, strip.position = "left", ncol = 1) +
-      scale_color_grey()
+      scale_color_grey() +
+      ylim(c(ymin, ymax))
   } else if (type == "heatmap") {
-    # different downsampling needed for heatmap
-    # cut into n bins and average within each bin
-    all.data$bin <- floor(x = all.data$position / smooth)
-    all.data <- group_by(all.data, bin, bw)
-    all.data <- mutate(all.data, score = mean(x = score))
-    all.data <- ungroup(all.data)
-    all.data <- unique(x = all.data[, c("bin", "score", "bw")])
     p <- ggplot(
-      data = all.data,
-      mapping = aes(x = .data[["bin"]], y = 1, fill = .data[["score"]])
+      data = coverages,
+      mapping = aes(
+        x = .data[["position"]],
+        y = 1,
+        width = .data[["tile.width"]],
+        fill = .data[["score"]]
+      )
     ) +
       geom_tile() +
-      scale_fill_viridis_c() +
+      scale_fill_viridis_c(limits = c(ymin, ymax)) +
       facet_wrap(facets = ~bw, strip.position = "left", ncol = 1)
   } else if (type == "coverage") {
     p <- ggplot(
       data = coverages,
-      mapping = aes(x = .data[["position"]], y = .data[["score"]], fill = .data[["bw"]])
+      mapping = aes(
+        x = .data[["position"]], y = .data[["score"]], fill = .data[["bw"]]
+      )
     ) +
       geom_area() +
       facet_wrap(facets = ~bw, strip.position = "left", ncol = 1) +
-      scale_fill_grey()
+      scale_fill_grey() +
+      ylim(c(ymin, ymax))
   }
   chromosome <- as.character(x = seqnames(x = region))
   p <- p + theme_browser(axis.text.y = TRUE) +
@@ -781,15 +794,35 @@ DepthCor <- function(object, assay = NULL, reduction = "lsi", n = 10, ...) {
   dr <- object[[reduction]]
   embed <- Embeddings(object = dr)
   counts <- object[[paste0("nCount_", assay)]]
-  embed <- embed[rownames(x = counts), ]
+  # the reduction can have been computed on a subset of the cells
+  cells.use <- intersect(x = rownames(x = counts), y = rownames(x = embed))
+  if (length(x = cells.use) == 0) {
+    stop("No cells are shared between the reduction and the assay")
+  }
+  embed <- embed[cells.use, , drop = FALSE]
+  counts <- counts[cells.use, , drop = FALSE]
   n <- n %||% ncol(x = embed)
-  embed <- embed[, seq_len(length.out = n)]
+  if (n > ncol(x = embed)) {
+    warning(
+      "Requested ", n, " components but the reduction contains ",
+      ncol(x = embed), ". Plotting all components",
+      call. = FALSE
+    )
+    n <- ncol(x = embed)
+  }
+  embed <- embed[, seq_len(length.out = n), drop = FALSE]
   depth.cor <- as.data.frame(cor(x = embed, y = counts, ...))
   depth.cor$counts <- depth.cor[, 1]
   depth.cor$Component <- seq_len(length.out = nrow(x = depth.cor))
+  # a single component gives a zero-width axis range, which has no breaks
+  if (n > 1) {
+    x.scale <- scale_x_continuous(n.breaks = n, limits = c(1, n))
+  } else {
+    x.scale <- scale_x_continuous(breaks = 1)
+  }
   p <- ggplot(depth.cor, aes(x = .data[["Component"]], y = .data[["counts"]])) +
     geom_point() +
-    scale_x_continuous(n.breaks = n, limits = c(1, n)) +
+    x.scale +
     ylab("Correlation") +
     ylim(c(-1, 1)) +
     theme_light() +
@@ -807,8 +840,10 @@ DepthCor <- function(object, assay = NULL, reduction = "lsi", n = 10, ...) {
 # @param x A numeric vector.
 # @param y A numeric vector.
 # @param n_sub Number of points to sample
+# @param grid.size Number of grid points in each direction for the KDE. 200
+# is within about 0.1% of a 1000 x 1000 grid after interpolation.
 # @return The density within each square.
-get_density <- function(x, y, n_sub = 50000, ...) {
+get_density <- function(x, y, n_sub = 50000, grid.size = 200, ...) {
   if (!requireNamespace("MASS", quietly = TRUE)) {
     stop("Please install MASS: install.packages('MASS')")
   }
@@ -826,8 +861,17 @@ get_density <- function(x, y, n_sub = 50000, ...) {
     ys <- y
   }
 
-  # KDE on subsample
-  dens <- MASS::kde2d(xs, ys, n = 1000, ...)
+  # KDE on subsample, over the range of all points so that every point can be
+  # interpolated
+  args <- list(...)
+  args$lims <- c(
+    range(x, finite = TRUE),
+    range(y, finite = TRUE)
+  )
+  dens <- do.call(
+    what = MASS::kde2d,
+    args = c(list(x = xs, y = ys, n = grid.size), args)
+  )
 
   # Interpolate back onto full data
   out <- fields::interp.surface(
@@ -856,7 +900,8 @@ get_density <- function(x, y, n_sub = 50000, ...) {
 #' @param gwas Path to GWAS summary statistics file, or a dataframe
 #' containing the gwas data in the GWAS-SSF format
 #' @param ld.file Path to LD file. Optional.
-#' @param ld.lead.snp Lead SNP for LD (required if ld.file provided)
+#' @param ld.lead.snp Lead variant to highlight as a purple diamond, given as a
+#' `variant_id` or base-pair position. Optional.
 #' @param credset.file Path to credible set file. Optional.
 #' @param credset.threshold PIP threshold for credible sets (default: 0.01)
 #' @param p.threshold Genome-wide significance threshold (default: 5e-8)
@@ -899,30 +944,46 @@ GWASTrack <- function(
   chromosome <- as.character(x = seqnames(x = region))
   gwas[["chrom.key"]] <- NormalizeChromosome(x = gwas[["chromosome"]])
   chromosomes.present <- unique(x = gwas[["chromosome"]])
+  # recode LD and credible set chromosomes 23 and 24 only if the GWAS data was
+  ssf.recoded <- !any(
+    NormalizeChromosome(x = chromosomes.present) %in% c("23", "24")
+  )
   on.chromosome <- gwas[["chrom.key"]] == NormalizeChromosome(x = chromosome)
   gwas <- gwas[
     on.chromosome &
       gwas[["base_pair_location"]] >= start(x = region) &
       gwas[["base_pair_location"]] <= end(x = region),
   ]
+  # a data.frame not read with LoadGWAS may hold p-values as text (e.g. ".")
+  if (!is.numeric(x = gwas[["p_value"]])) {
+    gwas[["p_value"]] <- suppressWarnings(
+      expr = as.numeric(x = as.character(x = gwas[["p_value"]]))
+    )
+  }
   gwas <- gwas[!is.na(x = gwas[["p_value"]]), ]
 
+  # warn rather than error so that a plot of several regions can be drawn
   if (nrow(x = gwas) == 0) {
     if (!any(on.chromosome)) {
-      stop(
+      warning(
         "No GWAS data found on ", chromosome,
         ". Chromosomes present in the GWAS data: ",
-        paste(head(x = chromosomes.present), collapse = ", ")
+        paste(head(x = chromosomes.present), collapse = ", "),
+        call. = FALSE
       )
+    } else {
+      warning("No GWAS data found in region", call. = FALSE)
     }
-    stop("No GWAS data found in region")
   }
   gwas[["log10p"]] <- -log10(x = gwas[["p_value"]])
-
-  # Validate LD parameters
-  if (!is.null(x = ld.file) && is.null(x = ld.lead.snp)) {
-    stop("ld.lead.snp required when ld.file provided")
+  # draw variants with p = 0 (underflow) at the largest finite -log10(p)
+  finite.log10p <- gwas[["log10p"]][is.finite(x = gwas[["log10p"]])]
+  top.log10p <- if (length(x = finite.log10p) > 0) {
+    max(finite.log10p)
+  } else {
+    -log10(x = p.threshold)
   }
+  gwas[["log10p"]][is.infinite(x = gwas[["log10p"]])] <- top.log10p
 
   # LocusZoom colors
   ld_colors <- c(
@@ -933,13 +994,24 @@ GWASTrack <- function(
     "r2_0.8-1.0" = "#FF0000"
   )
 
+  # values from a file replace columns of the same name in the GWAS data,
+  # which merge() would otherwise keep as suffixed duplicates
+  drop.shared <- function(x, y) {
+    shared <- setdiff(
+      x = colnames(x = y),
+      y = c("chrom.key", "base_pair_location")
+    )
+    return(x[, setdiff(x = colnames(x = x), y = shared), drop = FALSE])
+  }
+
   # Merge LD data
   if (!is.null(x = ld.file)) {
-    ld_data <- LoadLDData(ld.file = ld.file)
+    ld_data <- LoadLDData(ld.file = ld.file, ssf.chromosomes = ssf.recoded)
     ld_data[["chrom.key"]] <- NormalizeChromosome(
       x = ld_data[["chromosome"]]
     )
     ld_data[["chromosome"]] <- NULL
+    gwas <- drop.shared(x = gwas, y = ld_data)
     gwas <- merge(
       x = gwas,
       y = ld_data,
@@ -964,12 +1036,14 @@ GWASTrack <- function(
   # Merge credible set data
   if (!is.null(x = credset.file)) {
     credset_data <- LoadCredibleSets(
-      credset.file = credset.file, credset.threshold = credset.threshold
+      credset.file = credset.file, credset.threshold = credset.threshold,
+      ssf.chromosomes = ssf.recoded
     )
     credset_data[["chrom.key"]] <- NormalizeChromosome(
       x = credset_data[["chromosome"]]
     )
     credset_data[["chromosome"]] <- NULL
+    gwas <- drop.shared(x = gwas, y = credset_data)
     gwas <- merge(
       x = gwas,
       y = credset_data,
@@ -984,7 +1058,7 @@ GWASTrack <- function(
 
   # Y-axis limit
   if (is.null(x = ymax)) {
-    ymax <- max(gwas[["log10p"]], na.rm = TRUE) * 1.1
+    ymax <- top.log10p * 1.1
   }
 
   # Build plot
@@ -1067,6 +1141,44 @@ GWASTrack <- function(
       geom_point(color = point.color, size = point.size, alpha = 0.6)
   }
 
+  # mark the lead variant
+  if (!is.null(x = ld.lead.snp)) {
+    if (length(x = ld.lead.snp) != 1) {
+      stop("ld.lead.snp must be a single variant ID or position")
+    }
+    is.lead <- rep(x = FALSE, times = nrow(x = gwas))
+    if ("variant_id" %in% colnames(x = gwas)) {
+      is.lead <- as.character(x = gwas[["variant_id"]]) ==
+        as.character(x = ld.lead.snp)
+    }
+    if (!any(is.lead, na.rm = TRUE)) {
+      position <- suppressWarnings(expr = as.numeric(x = ld.lead.snp))
+      if (!is.na(x = position)) {
+        is.lead <- gwas[["base_pair_location"]] == position
+      }
+    }
+    is.lead[is.na(x = is.lead)] <- FALSE
+    if (any(is.lead)) {
+      p <- p + geom_point(
+        data = gwas[is.lead, , drop = FALSE],
+        mapping = aes(
+          x = .data[["base_pair_location"]],
+          y = .data[["log10p"]]
+        ),
+        inherit.aes = FALSE,
+        shape = 23,
+        fill = "#9632B8",
+        color = "black",
+        size = point.size * 3
+      )
+    } else {
+      warning(
+        "Lead variant ", ld.lead.snp, " not found in the GWAS data for this ",
+        "region", call. = FALSE
+      )
+    }
+  }
+
   # Common elements
   p <- p +
     geom_hline(
@@ -1092,7 +1204,6 @@ GWASTrack <- function(
   return(p)
 }
 
-globalVariables(".data")
 #' Scatterplot colored by point density
 #'
 #' Create a scatterplot using variables in the object metadata
@@ -1266,7 +1377,7 @@ globalVariables(
 #' @concept footprinting
 #' @importFrom SeuratObject DefaultAssay
 #' @importFrom ggplot2 ggplot aes geom_line facet_wrap xlab ylab theme element_blank geom_label guides guide_legend theme_classic
-#' @importFrom dplyr group_by summarize top_n
+#' @importFrom dplyr group_by summarize top_n slice_max slice_min
 #' @import patchwork
 PlotFootprint <- function(
   object,
@@ -1311,7 +1422,7 @@ PlotFootprint <- function(
     group.by = group.by,
     idents = idents
   )
-  if (length(x = plot.data) == 1) {
+  if (is.null(x = plot.data)) {
     stop("Footprinting data not found")
   }
   motif.sizes <- GetMotifSize(
@@ -1361,15 +1472,16 @@ PlotFootprint <- function(
   # find top n groups for each feature
   topmean <- top_n(x = flankmeans, n = label.top, wt = mn)
 
-  # find the top for each feature to determine axis limits
-  ymax <- top_n(x = flankmeans, n = 1, wt = mn)
-  ymin <- top_n(x = flankmeans, n = 1, wt = -mn)
+  # find the top for each feature to determine axis limits, with one row per
+  # feature even when groups are tied
+  ymax <- slice_max(.data = flankmeans, order_by = mn, n = 1, with_ties = FALSE)
+  ymin <- slice_min(.data = flankmeans, order_by = mn, n = 1, with_ties = FALSE)
 
   # make df for labels. Labels sit at position 75 by default, but the plotted
   # region can be narrower than that, so use the closest position available
   all.positions <- unique(x = obs$position)
   label.position <- all.positions[which.min(x = abs(x = all.positions - 75))]
-  label.df <- data.frame()
+  label.df <- list()
   sub <- obs[obs$position == label.position, ]
   for (i in seq_along(along.with = features)) {
     if (is.null(x = label.idents)) {
@@ -1383,8 +1495,9 @@ PlotFootprint <- function(
       (sub$feature == features[[i]]) &
         (sub$group %in% groups.use),
     ]
-    label.df <- rbind(label.df, df.sub)
+    label.df[[i]] <- df.sub
   }
+  label.df <- do.call(what = rbind, args = label.df)
   obs$label <- NA
   label.df$label <- label.df$group
   obs <- rbind(obs, label.df)
@@ -1394,7 +1507,14 @@ PlotFootprint <- function(
     # plot each feature separately rather than using facet
     # easier to manage the "expected" track
     df <- obs[obs$feature == features[[i]], ]
-    min.use <- ifelse(test = normalization == "subtract", yes = -0.5, no = 0.5)
+    # without bias correction the values are non-negative, so start at zero
+    if (is.null(x = normalization)) {
+      min.use <- 0
+    } else if (normalization == "subtract") {
+      min.use <- -0.5
+    } else {
+      min.use <- 0.5
+    }
     axis.min <- min(min.use, ymin[ymin$feature == features[[i]], ]$mn)
     axis.max <- ymax[ymax$feature == features[[i]], ]$mn + 0.5
 
@@ -1465,10 +1585,6 @@ PlotFootprint <- function(
   return(plots)
 }
 
-globalVariables(
-  names = c("group"),
-  package = "Signac"
-)
 #' Region heatmap
 #'
 #' Plot fragment counts within a set of regions.
@@ -1566,10 +1682,15 @@ RegionHeatmap <- function(
     }
   }
 
-  all.assay <- data.frame()
+  CheckRegionWindow(
+    window = window,
+    upstream = upstream,
+    downstream = downstream
+  )
+
+  all.assay <- list()
   for (j in seq_along(along.with = object)) {
     upstream.max <- object[[j]]$parameters$upstream
-    downstream.max <- object[[j]]$parameters$downstream
     matlist <- object[[j]]$matrix
     cells.per.group <- object[[j]]$parameters$cells
 
@@ -1584,10 +1705,24 @@ RegionHeatmap <- function(
       stop("None of the requested idents found")
     }
 
+    # clip up/downstream first, so regions are filtered and ordered by the
+    # counts that are displayed
+    matlist <- lapply(X = matlist, FUN = function(x) {
+      x <- x[, cols.keep, drop = FALSE]
+      colnames(x) <- seq_len(length.out = ncol(x = x))
+      return(x)
+    })
+
     if (j == 1) {
       rsums <- lapply(X = matlist, FUN = rowSums)
       rsums <- Reduce(f = `+`, x = rsums)
       rows.retain <- rsums >= min.counts
+      if (!any(rows.retain)) {
+        stop(
+          "No regions have at least min.counts (", min.counts, ") counts ",
+          "within the plotted window"
+        )
+      }
     }
 
     # remove low count
@@ -1601,13 +1736,10 @@ RegionHeatmap <- function(
       order.use <- base::order(rsums)
     }
 
+    df <- list()
     for (i in seq_along(along.with = matlist)) {
       grp.name <- names(x = matlist)[[i]]
       m <- matlist[[i]]
-
-      # clip up/downstream
-      m <- m[, cols.keep, drop = FALSE]
-      colnames(m) <- seq_len(length.out = ncol(x = m))
 
       if (order) {
         m <- m[order.use, , drop = FALSE]
@@ -1646,12 +1778,9 @@ RegionHeatmap <- function(
         cols = all_of(regions)
       )
       smoothed$group <- grp.name
-      if (i == 1) {
-        df <- smoothed
-      } else {
-        df <- rbind(df, smoothed)
-      }
+      df[[i]] <- smoothed
     }
+    df <- do.call(what = rbind, args = df)
 
     # label each bin by its centre. Matrix column c is position
     # c - upstream - 1, and bin k sums columns (k - 1) * window + 1 to
@@ -1660,8 +1789,9 @@ RegionHeatmap <- function(
     df$name <- as.numeric(x = df$name)
     df$assay <- assay[[j]]
 
-    all.assay <- rbind(all.assay, df)
+    all.assay[[j]] <- df
   }
+  all.assay <- do.call(what = rbind, args = all.assay)
 
   if (!is.null(x = max.cutoff) && !is.na(x = max.cutoff)) {
     cutoff <- SetQuantile(cutoff = max.cutoff, data = all.assay$value)
@@ -1670,16 +1800,10 @@ RegionHeatmap <- function(
 
   maxval <- max(all.assay$value)
 
-  if (!is.null(x = group.order)) {
-    if (length(x = group.order) != length(x = unique(x = all.assay$group))) {
-      warning(
-        "Incorrect number of groups provided in group.order parameter.",
-        " Groups will not be reordered"
-      )
-    } else {
-      all.assay$group <- factor(x = all.assay$group, levels = group.order)
-    }
-  }
+  all.assay$group <- OrderRegionGroups(
+    groups = all.assay$group,
+    group.order = group.order
+  )
 
   # create separate heatmap for each assay so that color scales are different
   plist <- list()
@@ -1767,8 +1891,6 @@ RegionHeatmap <- function(
 #' @return Returns a ggplot2 object
 #'
 #' @importFrom RcppRoll roll_sum
-#' @importFrom tidyselect all_of
-#' @importFrom tidyr pivot_longer
 #' @importFrom ggplot2 ggplot aes facet_wrap guides theme theme_classic element_blank element_text ylab xlab geom_line .data vars
 #'
 #' @export
@@ -1797,10 +1919,15 @@ RegionPlot <- function(
   upstream <- flanks$upstream
   downstream <- flanks$downstream
 
-  all.assay <- data.frame()
+  CheckRegionWindow(
+    window = window,
+    upstream = upstream,
+    downstream = downstream
+  )
+
+  all.assay <- list()
   for (j in seq_along(along.with = object)) {
     upstream.max <- object[[j]]$parameters$upstream
-    downstream.max <- object[[j]]$parameters$downstream
     matlist <- object[[j]]$matrix
     cells.per.group <- object[[j]]$parameters$cells
 
@@ -1815,6 +1942,7 @@ RegionPlot <- function(
       stop("None of the requested idents found")
     }
 
+    df <- list()
     for (i in seq_along(along.with = matlist)) {
       grp.name <- names(x = matlist)[[i]]
       m <- matlist[[i]]
@@ -1832,25 +1960,13 @@ RegionPlot <- function(
 
       totals <- colSums(x = m)
       smoothed <- roll_sum(x = totals, n = window, by = window)
-      grp.name <- names(x = matlist)[[i]]
-
-      if (i == 1) {
-        df <- data.frame(
-          "data" = smoothed,
-          "group" = grp.name,
-          "bin" = seq_along(along.with = smoothed)
-        )
-      } else {
-        df <- rbind(
-          df,
-          data.frame(
-            "data" = smoothed,
-            "group" = grp.name,
-            "bin" = seq_along(along.with = smoothed)
-          )
-        )
-      }
+      df[[i]] <- data.frame(
+        "data" = smoothed,
+        "group" = grp.name,
+        "bin" = seq_along(along.with = smoothed)
+      )
     }
+    df <- do.call(what = rbind, args = df)
 
     # label each bin by its centre. Matrix column c is position
     # c - upstream - 1, and bin k sums columns (k - 1) * window + 1 to
@@ -1858,25 +1974,20 @@ RegionPlot <- function(
     df$bin <- (df$bin - 1) * window - upstream + (window - 1) / 2
 
     df$assay <- assay[[j]]
-    all.assay <- rbind(all.assay, df)
+    all.assay[[j]] <- df
   }
+  all.assay <- do.call(what = rbind, args = all.assay)
 
-  if (!is.null(x = group.order)) {
-    if (length(x = group.order) != length(x = unique(x = all.assay$group))) {
-      warning(
-        "Incorrect number of groups provided in group.order parameter.",
-        " Groups will not be reordered"
-      )
-    } else {
-      all.assay$group <- factor(x = all.assay$group, levels = group.order)
-    }
-  }
+  all.assay$group <- OrderRegionGroups(
+    groups = all.assay$group,
+    group.order = group.order
+  )
 
   p <- ggplot(
     data = all.assay,
     aes(x = .data[["bin"]], y = .data[["data"]], color = .data[["assay"]])
   ) +
-    facet_wrap(facets = vars(.data[["group"]])) +
+    facet_wrap(facets = vars(.data[["group"]]), nrow = nrow) +
     geom_line() +
     theme_classic() +
     theme(
@@ -1897,6 +2008,7 @@ RegionPlot <- function(
 #' @importFrom ggplot2 ylab scale_fill_manual unit element_text theme
 #' @importMethodsFrom GenomicRanges start end
 #' @importFrom SeuratObject WhichCells Idents DefaultAssay Idents<-
+#' @importFrom stats median
 SingleCoveragePlot <- function(
   object,
   region,
@@ -1956,7 +2068,7 @@ SingleCoveragePlot <- function(
   }
   assay <- assay %||% DefaultAssay(object = object)
   if (!inherits(x = assay, what = "list")) {
-    assay <- list(assay)
+    assay <- as.list(x = assay)
   }
   lapply(X = assay, FUN = function(x) {
     if (!inherits(x = object[[x]], what = "ChromatinAssay5")) {
@@ -2013,11 +2125,6 @@ SingleCoveragePlot <- function(
       idents <- unique(x = idents.keep)
     }
   }
-  cells.per.group <- CellsPerGroup(
-    object = object,
-    group.by = group.by
-  )
-
   obj.groups <- GetGroups(
     object = object,
     group.by = group.by,
@@ -2031,21 +2138,19 @@ SingleCoveragePlot <- function(
   sf.list <- list()
   gsf.list <- list()
   for (i in seq_along(along.with = assay)) {
-    reads.per.group <- AverageCounts(
-      object = object,
-      assay = assay[[i]],
-      group.by = group.by,
-      verbose = FALSE
-    )
     cutmat <- CutMatrix(
       object = object,
       region = region,
       assay = assay[[i]],
-      cells = cells,
-      verbose = FALSE
+      cells = cells
     )
+    cutmat <- FillCutMatrix(cutmat = cutmat, cells = cells, region = region)
     colnames(cutmat) <- start(x = region):end(x = region)
-    group.scale.factors <- suppressWarnings(reads.per.group * cells.per.group)
+    group.scale.factors <- GroupTotalCounts(
+      object = object,
+      assay = assay[[i]],
+      groups = obj.groups
+    )
     scale.factor.use <- scale.factor %||% median(x = group.scale.factors)
     cm.list[[i]] <- cutmat
     sf.list[[i]] <- scale.factor.use
@@ -2089,13 +2194,14 @@ SingleCoveragePlot <- function(
       bw.use <- which(x = bigwig.type == unique.types[[i]])
       # BigwigTrack returns NULL when it cannot read bigWig files (Windows,
       # or rtracklayer not installed). Assign with [ so that a NULL keeps its
-      # slot and the heights stay aligned; CombineTracks drops it
+      # slot and the heights stay aligned; CombineTracks drops it.
+      # A numeric ymax is in coverage units, so only pass a quantile (qXX)
       bw.all[i] <- list(BigwigTrack(
         region = region,
         bigwig = bigwig[bw.use],
         type = unique.types[[i]],
         bigwig.scale = bigwig.scale,
-        ymax = ymax,
+        ymax = if (is.character(x = ymax)) ymax else NULL,
         max.downsample = max.downsample
       ))
     }
@@ -2113,6 +2219,7 @@ SingleCoveragePlot <- function(
       features = features,
       assay = expression.assay,
       idents = idents,
+      cells = cells,
       group.by = group.by,
       layer = expression.layer
     )
@@ -2199,33 +2306,22 @@ SingleCoveragePlot <- function(
     )
     tile.plot <- CreateTilePlot(
       df = tile.df,
-      n = tile.cells
+      n = tile.cells,
+      xlim = c(start(x = region), end(x = region))
     )
   } else {
     tile.plot <- NULL
   }
   if (show.bulk) {
-    object$bulk <- "All cells"
-    reads.per.group <- AverageCounts(
-      object = object,
-      assay = assay[[1]],
-      group.by = "bulk",
-      verbose = FALSE
-    )
-    cells.per.group <- CellsPerGroup(
-      object = object,
-      group.by = "bulk"
-    )
-    bulk.scale.factor <- suppressWarnings(reads.per.group * cells.per.group)
     bulk.groups <- rep(x = "All cells", length(x = obj.groups))
     names(x = bulk.groups) <- names(x = obj.groups)
+    bulk.scale.factors <- lapply(X = assay, FUN = function(x) {
+      GroupTotalCounts(object = object, assay = x, groups = bulk.groups)
+    })
     bulk.plot <- CoverageTrack(
       cutmat = cm.list,
       region = region,
-      # CoverageTrack indexes these per assay, so recycle across the assays
-      group.scale.factors = rep(
-        x = list(bulk.scale.factor), length(x = cm.list)
-      ),
+      group.scale.factors = bulk.scale.factors,
       # sf.list holds the resolved (non-NULL) scale factor for each assay
       scale.factor = sf.list,
       assay.scale = assay.scale,
@@ -2253,25 +2349,32 @@ SingleCoveragePlot <- function(
       names(gwas) <- "GWAS"
     }
 
-    # Handle associated parameters - convert to lists
-    if (
-      length(x = gwas.ld.file) == 1 ||
-        !inherits(x = gwas.ld.file, what = "list")
-    ) {
-      gwas.ld.file <- rep(list(gwas.ld.file), length(x = gwas))
+    # Handle associated parameters - convert to lists with one element per
+    # GWAS dataset, recycling a single value
+    per.gwas <- function(x, name) {
+      if (is.list(x = x) && length(x = x) == 1) {
+        x <- x[[1]]
+      }
+      if (length(x = x) <= 1) {
+        return(rep(x = list(x), times = length(x = gwas)))
+      }
+      if (length(x = x) != length(x = gwas)) {
+        stop(
+          name, " must be a single value or have one value for each GWAS ",
+          "dataset (", length(x = gwas), ")"
+        )
+      }
+      return(as.list(x = x))
     }
-    if (
-      length(x = gwas.ld.lead.snp) == 1 ||
-        !inherits(x = gwas.ld.lead.snp, what = "list")
-    ) {
-      gwas.ld.lead.snp <- rep(list(gwas.ld.lead.snp), length(x = gwas))
-    }
-    if (
-      length(x = gwas.credset.file) == 1 ||
-        !inherits(x = gwas.credset.file, what = "list")
-    ) {
-      gwas.credset.file <- rep(list(gwas.credset.file), length(x = gwas))
-    }
+    gwas.ld.file <- per.gwas(x = gwas.ld.file, name = "gwas.ld.file")
+    gwas.ld.lead.snp <- per.gwas(
+      x = gwas.ld.lead.snp,
+      name = "gwas.ld.lead.snp"
+    )
+    gwas.credset.file <- per.gwas(
+      x = gwas.credset.file,
+      name = "gwas.credset.file"
+    )
 
     # Create tracks
     gwas.all <- list()
@@ -2391,11 +2494,10 @@ SingleCoveragePlot <- function(
 
 # Coverage Track
 #
-#' @importFrom ggplot2 geom_area geom_hline facet_wrap xlab ylab theme_classic aes ylim theme element_blank element_text geom_segment scale_color_identity scale_fill_manual geom_rect aes
-#' @importFrom IRanges IRanges width
-#' @importFrom Seqinfo seqnames
+#' @importFrom ggplot2 geom_area geom_hline facet_wrap xlab ylab aes ylim xlim theme scale_fill_manual geom_rect
+#' @importFrom IRanges width subsetByOverlaps
+#' @importFrom Seqinfo seqnames seqlevels
 #' @importFrom Matrix colSums
-#' @importFrom stats median
 #' @importFrom dplyr mutate group_by ungroup slice_sample
 #' @importFrom RcppRoll roll_sum
 #' @importFrom methods is
@@ -2423,8 +2525,19 @@ CoverageTrack <- function(
   start.pos <- start(x = region)
   end.pos <- end(x = region)
   multicov <- length(x = cutmat) > 1
+  # NULL or NA means no smoothing. Positions without a complete window are
+  # dropped, so limit the window to half the region width
+  smooth <- !is.null(x = window) && !is.na(x = window)
+  if (smooth) {
+    window <- max(1L, min(window, floor(x = window.size / 2)))
+  }
+  # keep at least two positions per group so that an area can be drawn
+  sampling <- max(
+    2L,
+    as.integer(x = min(max.downsample, window.size * downsample.rate))
+  )
 
-  cov.df <- data.frame()
+  cov.df <- list()
   for (i in seq_along(along.with = cutmat)) {
     coverages <- ApplyMatrixByGroup(
       mat = cutmat[[i]],
@@ -2434,7 +2547,7 @@ CoverageTrack <- function(
       scale.factor = scale.factor[[i]],
       normalize = TRUE
     )
-    if (!is.na(x = window)) {
+    if (smooth) {
       coverages <- group_by(.data = coverages, group)
       coverages <- mutate(.data = coverages, coverage = roll_sum(
         x = norm.value, n = window, fill = NA, align = "center"
@@ -2446,22 +2559,24 @@ CoverageTrack <- function(
 
     coverages <- coverages[!is.na(x = coverages$coverage), ]
     coverages <- group_by(.data = coverages, group)
-    sampling <- min(max.downsample, window.size * downsample.rate)
     coverages <- with_seed(
       seed = 1234,
-      code = slice_sample(.data = coverages, n = as.integer(x = sampling))
+      code = slice_sample(.data = coverages, n = sampling)
     )
     coverages$Assay <- names(x = cutmat)[[i]]
     if (multicov) {
       if (assay.scale == "separate") {
         # scale to fraction of max for each separately
+        # an assay with no signal is left at zero rather than divided by zero
         assay.max <- max(coverages$coverage, na.rm = TRUE)
-        coverages$coverage <- coverages$coverage / assay.max
+        if (is.finite(x = assay.max) && assay.max > 0) {
+          coverages$coverage <- coverages$coverage / assay.max
+        }
       }
     }
-    cov.df <- rbind(cov.df, coverages)
+    cov.df[[i]] <- coverages
   }
-  coverages <- cov.df
+  coverages <- do.call(what = rbind, args = cov.df)
   coverages$Assay <- factor(x = coverages$Assay, levels = names(x = cutmat))
   coverages$assay_group <- paste(coverages$group, coverages$Assay, sep = "_")
 
@@ -2471,7 +2586,8 @@ CoverageTrack <- function(
     names(x = colors_all) <- levels.use
     coverages$group <- factor(x = coverages$group, levels = levels.use)
   }
-  covmax <- signif(x = max(coverages$coverage, na.rm = TRUE), digits = 2)
+  # round up rather than to the nearest value, so the top is never clipped
+  covmax <- SignifCeiling(x = max(coverages$coverage, na.rm = TRUE), digits = 2)
   if (is.null(x = ymax)) {
     ymax <- covmax
   } else if (is.character(x = ymax)) {
@@ -2501,9 +2617,11 @@ CoverageTrack <- function(
       mapping = aes(x = .data[["position"]], y = .data[["coverage"]], fill = .data[["group"]])
     )
   }
+  # overlay rather than stack assays that share a panel
   p <- p +
     geom_area(
       stat = "identity",
+      position = "identity",
       alpha = ifelse(test = !split.assays & multicov, yes = 0.5, no = 1)
     ) +
     geom_hline(yintercept = 0, linewidth = 0.1)
@@ -2521,6 +2639,8 @@ CoverageTrack <- function(
       as.character(x = ymax), ")"
     )) +
     ylim(c(ymin, ymax)) +
+    # span the whole region, as smoothing and downsampling drop end positions
+    xlim(c(start.pos, end.pos)) +
     theme_browser(legend = multicov) +
     theme(panel.spacing.y = unit(x = 0, units = "line"))
   if (!is.null(x = levels.use) && !multicov) {
@@ -2530,6 +2650,20 @@ CoverageTrack <- function(
     if (!inherits(x = region.highlight, what = "GRanges")) {
       warning("region.highlight must be a GRanges object")
     } else {
+      # only draw highlights overlapping the region; others would be clamped
+      # to an inverted rectangle that stretches the x-axis
+      if (chromosome %in% seqlevels(x = region.highlight)) {
+        region.highlight <- subsetByOverlaps(
+          x = region.highlight,
+          ranges = region,
+          ignore.strand = TRUE
+        )
+      } else {
+        region.highlight <- region.highlight[0]
+      }
+    }
+    if (inherits(x = region.highlight, what = "GRanges") &&
+          length(x = region.highlight) > 0) {
       md <- mcols(x = region.highlight)
       if ("color" %in% colnames(x = md)) {
         color.use <- md$color
@@ -2585,17 +2719,15 @@ CoverageTrack <- function(
 #'
 #' Additional information can be layered on the coverage plot by setting several
 #' different options in the CoveragePlot function. This includes showing:
-#' \itemize{
-#' \item gene annotations
-#' \item peak positions
-#' \item additional genomic ranges
-#' \item additional data stored in a bigWig file, which may be hosted remotely
-#' \item gene or protein expression data alongside coverage tracks
-#' \item peak-gene links
-#' \item the position of individual sequenced fragments as a heatmap
-#' \item data for multiple chromatin assays simultaneously
-#' \item a pseudobulk for all cells combined
-#' }
+#' * gene annotations
+#' * peak positions
+#' * additional genomic ranges
+#' * additional data stored in a bigWig file, which may be hosted remotely
+#' * gene or protein expression data alongside coverage tracks
+#' * peak-gene links
+#' * the position of individual sequenced fragments as a heatmap
+#' * data for multiple chromatin assays simultaneously
+#' * a pseudobulk for all cells combined
 #'
 #' @param object A Seurat object
 #' @param region A set of genomic coordinates to show. Can be a GRanges object,
@@ -2614,11 +2746,9 @@ CoverageTrack <- function(
 #' assay as a separate track. If FALSE, data from different assays are overlaid
 #' on a single track with transparancy applied.
 #' @param assay.scale Scaling to apply to data from different assays. Can be:
-#' \itemize{
-#' \item common: plot all assays on a common scale (default)
-#' \item separate: plot each assay on a separate scale ranging from zero to the
-#' maximum value for that assay within the plotted region
-#' }
+#' * "common": plot all assays on a common scale (default)
+#' * "separate": plot each assay on a separate scale ranging from zero to the
+#'   maximum value for that assay within the plotted region
 #' @param show.bulk Include coverage track for all cells combined (pseudo-bulk).
 #' Note that this will plot the combined accessibility for all cells included in
 #' the plot (rather than all cells in the object).
@@ -2647,8 +2777,8 @@ CoverageTrack <- function(
 #' use for each region.
 #' @param links Character vector containing the keys of link information present
 #' in the assay to display. Default is "linkpeaks" which is the default key for
-#' peak-gene links stored using the [LinkPeaks()] function. If `NULL`, links
-#' will not be displayed.
+#' peak-gene links stored using the [LinkPeaks()] function. If `NULL` or
+#' `FALSE`, links will not be displayed. `TRUE` is the same as "linkpeaks".
 #' @param tile Display per-cell fragment information in sliding windows. If
 #' plotting multi-assay data, only the first assay is shown in the tile plot.
 #' @param tile.size Size of the sliding window for per-cell fragment tile plot
@@ -2665,7 +2795,8 @@ CoverageTrack <- function(
 #' @param cells Which cells to plot. Default all cells
 #' @param idents Which identities to include in the plot. Default is all
 #' identities.
-#' @param window Smoothing window size
+#' @param window Smoothing window size. Use `NA` or `NULL` for no smoothing.
+#' The window is limited to half the width of the region.
 #' @param extend.upstream Number of bases to extend the region upstream.
 #' @param extend.downstream Number of bases to extend the region downstream.
 #' @param ymax Maximum value for Y axis. Can be one of:
@@ -2675,9 +2806,13 @@ CoverageTrack <- function(
 #' help remove the effect of extreme values that may otherwise distort the
 #' scale.
 #'  - numeric: manually define a Y-axis limit
+#'
+#' A `qXX` value is also applied to each bigWig track, relative to that
+#' track's own data. A numeric value applies to the coverage track only.
 #' @param scale.factor Scaling factor for track height. If NULL (default),
-#' use the median group scaling factor determined by total number of fragments
-#' sequences in each group.
+#' use the median group scaling factor determined by the total number of counts
+#' (`nCount_` metadata column for the assay) in each group, using only the
+#' cells included in the plot.
 #' @param group.by Name of one or more metadata columns to group (color) the
 #' cells by. Default is the current cell identities
 #' @param split.by A metadata variable to split the tracks by. For example,
@@ -2701,8 +2836,8 @@ CoverageTrack <- function(
 #' to a GWAS-SSF file on-disk or a dataframe in the GWAS-SSF format.
 #' @param gwas.ld.file Path to LD data file for coloring GWAS points by \eqn{r^2}.
 #' Optional.
-#' @param gwas.ld.lead.snp Lead SNP for LD calculations.
-#' Required if gwas.ld.file provided.
+#' @param gwas.ld.lead.snp Lead variant to highlight in the GWAS track, as a
+#' variant ID or base-pair position. See [GWASTrack()].
 #' @param gwas.credset.file Path to fine-mapping credible sets file. Optional.
 #' @param gwas.credset.threshold Posterior probability threshold for credible
 #' sets (default: 0.01)
@@ -2713,7 +2848,8 @@ CoverageTrack <- function(
 #' and [LoadAVIFromAtlas()]) or `TRUE` to query the AlphaGenome Atlas API for
 #' the plotted region. `NULL` or `FALSE` disables the track. The AlphaGenome
 #' Atlas covers hg38 only: if the genome of the gene annotations stored in
-#' the assay (`genome(Annotation(object))`) is set to a different build, the
+#' the assay (`genome(Annotation(object))`, or the genome of the assay ranges
+#' if the assay has no gene annotations) is set to a different build, the
 #' track is skipped with a warning.
 #' @param avi.features AVI SHAP features to plot, given as feature column
 #' names and/or modality group labels (see [AVITrack()]), or "Total"
@@ -2845,20 +2981,29 @@ CoveragePlot <- function(
   } else if (length(x = region) == 1) {
     region <- list(region)
   }
+  links <- CheckLinks(links = links)
   if (isFALSE(x = avi)) {
     avi <- NULL
   }
   if (!is.null(x = avi)) {
     # the AlphaGenome Atlas covers hg38 only
-    avi.assay <- if (inherits(x = assay, what = "list")) assay[[1]] else assay
-    avi.assay <- avi.assay %||% DefaultAssay(object = object)
-    build <- unique(x = genome(x = Annotation(object = object[[avi.assay]])))
+    avi.assay <- (assay %||% DefaultAssay(object = object))[[1]]
+    # use the genome of the annotations, falling back to the assay ranges
+    avi.annot <- Annotation(object = object[[avi.assay]])
+    if (!is.null(x = avi.annot)) {
+      build <- genome(x = avi.annot)
+    } else if (inherits(x = object[[avi.assay]], what = "GRangesAssay")) {
+      build <- genome(x = object[[avi.assay]])
+    } else {
+      build <- NULL
+    }
+    build <- unique(x = as.character(x = build))
     build <- build[!is.na(x = build)]
     is.hg38 <- grepl(pattern = "^(hg38|grch38)", x = tolower(x = build))
     if (length(x = build) > 0 && !any(is.hg38)) {
       warning(
         "The AlphaGenome Atlas provides scores for hg38 only, but the genome ",
-        "of the gene annotations in the '", avi.assay, "' assay is ",
+        "of the '", avi.assay, "' assay is ",
         paste(build, collapse = ", "), ". The AVI SHAP track will not be shown.",
         immediate. = TRUE, call. = FALSE
       )
@@ -2970,7 +3115,9 @@ MotifPlot <- function(
   for (i in seq_along(along.with = motifs)) {
     if (missing.motifs[i]) {
       # try looking up ID
-      motifs[i] <- ConvertMotifID(object = object, name = motifs[i])
+      motifs[i] <- ConvertMotifID(
+        object = object, assay = assay, name = motifs[i]
+      )
     }
   }
   # motifs not found by name or ID are NA after conversion
@@ -3001,7 +3148,6 @@ MotifPlot <- function(
   return(p)
 }
 
-globalVariables(names = "group", package = "Signac")
 #' Plot fragment length histogram
 #'
 #' Plot the frequency that fragments of different lengths are present for
@@ -3020,7 +3166,9 @@ globalVariables(names = "group", package = "Signac")
 #' this are not shown. If `NULL`, show all fragment lengths present.
 #' @param ... Arguments passed to other functions
 #'
-#' @importFrom ggplot2 ggplot geom_histogram theme_classic aes facet_wrap scale_y_log10 theme element_blank xlim
+#' @importFrom ggplot2 ggplot geom_histogram theme_classic aes facet_wrap scale_y_log10 theme element_blank coord_cartesian
+#' @importFrom IRanges IRanges overlapsAny
+#' @importFrom GenomicRanges GRanges
 #' @importFrom SeuratObject DefaultAssay
 #'
 #' @export
@@ -3060,6 +3208,18 @@ FragmentHistogram <- function(
     verbose = FALSE,
     ...
   )
+  # GetReadsInRegion widens the query by one base to the left, so drop
+  # fragments that end just before the region
+  if (nrow(x = reads) > 0) {
+    if (!inherits(x = region, what = "GRanges")) {
+      region <- GRanges(region)
+    }
+    frag.ranges <- GRanges(
+      seqnames = reads$chr,
+      ranges = IRanges(start = reads$start + 1, end = reads$end)
+    )
+    reads <- reads[overlapsAny(query = frag.ranges, subject = region), ]
+  }
   # add group information
   if (is.null(x = group.by)) {
     groups <- Idents(object = object)
@@ -3080,7 +3240,13 @@ FragmentHistogram <- function(
       reads <- reads[reads$length <= max.length, ]
     }
   }
-  if (length(x = unique(x = reads$group)) == 1) {
+  if (nrow(x = reads) == 0) {
+    warning(
+      "No fragments found in the requested region",
+      call. = FALSE, immediate. = TRUE
+    )
+    p <- ggplot(data = reads, mapping = aes(x = .data[["length"]]))
+  } else if (length(x = unique(x = reads$group)) == 1) {
     p <- ggplot(data = reads, mapping = aes(x = .data[["length"]])) +
       geom_histogram(bins = 200)
   } else {
@@ -3092,7 +3258,8 @@ FragmentHistogram <- function(
       facet_wrap(~group, scales = "free_y")
   }
   if (!is.null(x = max.length)) {
-    p <- p + xlim(c(0, max.length))
+    # coord_cartesian rather than xlim, which drops the edge bins
+    p <- p + coord_cartesian(xlim = c(0, max.length))
   }
   p <- p +
     theme_classic() +
@@ -3131,7 +3298,7 @@ FragmentHistogram <- function(
 #' `plotlist` are dropped; if no plots remain, `NULL` is returned.
 #' @export
 #' @importFrom ggplot2 theme element_blank
-#' @importFrom patchwork wrap_plots plot_layout guide_area
+#' @importFrom patchwork wrap_plots guide_area
 #' @concept visualization
 #' @examples
 #' \donttest{
@@ -3159,12 +3326,12 @@ CombineTracks <- function(
     # nothing to combine, for example when every track could not be created
     return(NULL)
   }
-  if (length(x = plotlist) == 1) {
+  if (length(x = plotlist) == 1 && is.null(x = expression.plot)) {
     return(plotlist[[1]])
   }
 
   # remove x-axis from all but last plot
-  for (i in 1:(length(x = plotlist) - 1)) {
+  for (i in seq_len(length.out = length(x = plotlist) - 1)) {
     plotlist[[i]] <- plotlist[[i]] + theme(
       axis.title.x = element_blank(),
       axis.text.x = element_blank(),
@@ -3184,6 +3351,7 @@ CombineTracks <- function(
     }
   }
   if (!is.null(x = expression.plot)) {
+    widths <- widths %||% c(8, 1)
     # two-column grid: the expression plot sits beside the track at
     # expression.index; tracks above and below are stacked in nested
     # patchworks with an empty cell (or the legend) beside them
@@ -3248,7 +3416,7 @@ CombineTracks <- function(
 #' @importFrom GenomicRanges start end
 #' @importFrom IRanges subsetByOverlaps
 #' @importFrom Seqinfo seqnames seqlevels
-#' @importFrom ggplot2 ggplot aes geom_segment theme_classic theme xlab ylab scale_color_manual element_blank
+#' @importFrom ggplot2 ggplot aes geom_segment theme_classic theme xlab ylab element_blank
 #' @examples
 #' \donttest{
 #' # plot peaks in assay
@@ -3275,9 +3443,6 @@ PeakPlot <- function(
     stop("The requested assay is not a ChromatinAssay5.")
   }
 
-  if (!inherits(x = region, what = "GRanges")) {
-    region <- GRanges(region)
-  }
   if (is.null(x = peaks)) {
     if (!inherits(x = object[[assay]], what = "GRangesAssay")) {
       stop("The requested assay is not a GRangesAssay.")
@@ -3373,7 +3538,7 @@ PeakPlot <- function(
 #' @importFrom IRanges subsetByOverlaps
 #' @importFrom GenomicRanges start end
 #' @importFrom Seqinfo seqnames
-#' @importFrom ggplot2 ggplot geom_hline theme_classic xlim ylab theme element_blank scale_color_gradient2 aes
+#' @importFrom ggplot2 ggplot geom_hline theme_classic xlim ylab theme element_blank scale_color_gradient2 aes labs
 #' @concept visualization
 #' @concept links
 LinkPlot <- function(
@@ -3396,7 +3561,7 @@ LinkPlot <- function(
   chromosome <- seqnames(x = region)
 
   # extract link information
-  links <- Links(object = object)
+  links <- Links(object = object, assay = assay)
   links <- links[[key]]
 
   # if links not set, return NULL
@@ -3410,6 +3575,11 @@ LinkPlot <- function(
   # filter out links below threshold
   link.df <- as.data.frame(x = links.keep)
   link.df <- link.df[abs(x = link.df$score) > min.cutoff, ]
+
+  # inter-chromosomal links cannot be drawn as an arc
+  link.df <- link.df[
+    as.character(x = link.df$seqnames1) == as.character(x = link.df$seqnames2),
+  ]
 
   # convert to single start and end position
   # take start of gene and midpoint of peak
@@ -3469,9 +3639,10 @@ LinkPlot <- function(
               y = .data[["y"]],
               group = .data[["group"]],
               color = .data[["score"]],
-              linewidth = .data[["score"]]
+              linewidth = abs(x = .data[["score"]])
             )
-          )
+          ) +
+          labs(linewidth = "|score|")
       } else {
         p <- ggplot(data = df) +
           ggforce::geom_bezier(
@@ -3549,7 +3720,7 @@ AnnotationPlot <- function(
   } else {
     stop("Unknown mode requested, choose either 'gene' or 'transcript'")
   }
-  annotation <- Annotation(object = object)
+  annotation <- Annotation(object = object, assay = assay)
   if (is.null(x = annotation)) {
     return(NULL)
   }
@@ -3564,20 +3735,21 @@ AnnotationPlot <- function(
   end.pos <- end(x = region)
   chromosome <- seqnames(x = region)
 
-  # get names of genes that overlap region, then subset to include only those
+  # get the genes that overlap region, then subset to include only those
   # genes. This avoids truncating the gene if it runs outside the region
+  annotation <- annotation[
+    as.character(x = seqnames(x = annotation)) == as.character(x = chromosome)
+  ]
+  annotation$plot_key <- AnnotationKey(
+    annotation = annotation, collapse_transcript = collapse_transcript
+  )
   annotation.subset <- subsetByOverlaps(x = annotation, ranges = region)
-  if (mode == "gene") {
-    genes.keep <- unique(x = annotation.subset$gene_name)
-    annotation.subset <- annotation[
-      fmatch(x = annotation$gene_name, table = genes.keep, nomatch = 0L) > 0L
-    ]
-  } else {
-    tx.keep <- unique(x = annotation.subset$tx_id)
-    annotation.subset <- annotation[
-      fmatch(x = annotation$tx_id, table = tx.keep, nomatch = 0L) > 0L
-    ]
-  }
+  keys.keep <- unique(x = annotation.subset$plot_key)
+  # genes are drawn from their exons, so a gene without exons is not drawn
+  annotation.subset <- annotation[
+    fmatch(x = annotation$plot_key, table = keys.keep, nomatch = 0L) > 0L &
+      annotation$type == "exon"
+  ]
 
   if (length(x = annotation.subset) == 0) {
     # make empty plot
@@ -3587,8 +3759,7 @@ AnnotationPlot <- function(
     annotation_df_list <- reformat_annotations(
       annotation = annotation.subset,
       start.pos = start.pos,
-      end.pos = end.pos,
-      collapse_transcript = collapse_transcript
+      end.pos = end.pos
     )
     p <- ggplot() +
       # exons
@@ -3668,6 +3839,11 @@ AnnotationPlot <- function(
       size = 2.5
     )
     y_limit <- c(0.9, n_stack + 0.4)
+    # name the values so that a strand keeps the same colour whether or not
+    # the other strands are present in the region
+    p <- p + scale_color_manual(
+      values = c("+" = "darkblue", "-" = "darkgreen", "*" = "grey40")
+    )
   }
   p <- p +
     theme_classic() +
@@ -3678,11 +3854,6 @@ AnnotationPlot <- function(
     theme(
       axis.ticks.y = element_blank(),
       axis.text.y = element_blank()
-    ) +
-    # name the values so that a strand keeps the same colour whether or not
-    # the other strands are present in the region
-    scale_color_manual(
-      values = c("+" = "darkblue", "-" = "darkgreen", "*" = "grey40")
     )
   return(p)
 }
@@ -3704,13 +3875,13 @@ AnnotationPlot <- function(
 #' current cell identities
 #' @param idents A list of identities to include in the plot. If NULL, include
 #' all identities
+#' @param cells Vector of cells to include in the plot. If NULL, include all
+#' cells. Groups with no cells in the expression assay are shown as zero.
 #' @param slot Which slot to pull expression data from
 #'
-#' @importFrom SeuratObject LayerData DefaultAssay as.sparse
-#' @importFrom ggplot2 ggplot geom_violin facet_wrap aes theme_classic element_blank scale_y_discrete scale_x_continuous scale_fill_manual theme
+#' @importFrom SeuratObject DefaultAssay as.sparse
+#' @importFrom ggplot2 ggplot geom_violin facet_wrap aes theme_classic element_blank scale_x_continuous scale_fill_manual theme ggtitle element_text
 #' @importFrom scales hue_pal
-#' @importFrom Seqinfo seqnames
-#' @importFrom IRanges start end
 #' @importFrom patchwork wrap_plots
 #' @importFrom fastmatch fmatch
 #' @importFrom lifecycle deprecated deprecate_soft
@@ -3727,6 +3898,7 @@ ExpressionPlot <- function(
   assay = NULL,
   group.by = NULL,
   idents = NULL,
+  cells = NULL,
   layer = "data",
   slot = deprecated()
 ) {
@@ -3739,7 +3911,32 @@ ExpressionPlot <- function(
     layer <- slot %||% layer
   }
   assay <- assay %||% DefaultAssay(object = object)
-  data.plot <- LayerData(object = object, assay = assay, layer = layer)
+  obj.groups <- GetGroups(
+    object = object,
+    group.by = group.by,
+    idents = NULL
+  )
+  cells <- cells %||% names(x = obj.groups)
+  cells <- intersect(x = cells, y = names(x = obj.groups))
+  if (!is.null(x = idents)) {
+    cells <- cells[
+      fmatch(x = obj.groups[cells], table = idents, nomatch = 0L) > 0
+    ]
+  }
+  if (length(x = cells) == 0) {
+    stop("No cells to plot")
+  }
+  # every group with plotted cells gets a violin, so the plot lines up with a
+  # coverage track for the same cells
+  groups.plot <- unique(x = as.character(x = obj.groups[cells]))
+  expr.cells <- intersect(x = cells, y = colnames(x = object[[assay]]))
+  # combines split layers (e.g. data.1 and data.2 after merge())
+  data.plot <- GetLayerData(
+    object = object[[assay]],
+    layer = layer,
+    features = features,
+    cells = expr.cells
+  )
   common.features <- intersect(features, rownames(x = data.plot))
   if (length(x = common.features) == 0) {
     stop("None of the requested features were found in the assay")
@@ -3751,50 +3948,43 @@ ExpressionPlot <- function(
     features <- common.features
   }
   data.plot <- data.plot[features, , drop = FALSE]
-  obj.groups <- GetGroups(
-    object = object,
-    group.by = group.by,
-    idents = NULL
-  )
-  obj.groups <- obj.groups[colnames(object[[assay]])]
   # if levels set, define colors based on all groups
   levels.use <- levels(x = obj.groups)
   if (!is.null(x = levels.use)) {
     colors_all <- hue_pal()(length(x = levels.use))
     names(x = colors_all) <- levels.use
   }
-  if (!is.null(x = idents)) {
-    cells.keep <- names(x = obj.groups)[
-      fmatch(x = obj.groups, table = idents, nomatch = 0L) > 0
-    ]
-    data.plot <- data.plot[, cells.keep, drop = FALSE]
-    obj.groups <- obj.groups[cells.keep]
-  }
+  obj.groups <- obj.groups[expr.cells]
   # construct data frame
   if (inherits(x = data.plot, what = "IterableMatrix")) {
     data.plot <- as.sparse(x = data.plot)
   }
-  if (length(x = features) == 1) {
+  if (length(x = expr.cells) == 0) {
+    df <- data.frame(
+      gene = character(),
+      expression = numeric(),
+      group = obj.groups
+    )
+  } else if (length(x = features) == 1) {
     df <- data.frame(
       gene = features,
       expression = as.vector(x = data.plot),
       group = obj.groups
     )
   } else {
-    df <- data.frame()
-    for (i in features) {
-      df.1 <- data.frame(
+    df <- lapply(X = features, FUN = function(i) {
+      data.frame(
         gene = i,
         expression = data.plot[i, ],
         group = obj.groups
       )
-      df <- rbind(df, df.1)
-    }
+    })
+    df <- do.call(what = rbind, args = df)
   }
-  missing.levels <- setdiff(x = levels(x = df$group), y = unique(x = df$group))
-  if (!is.null(x = idents)) {
-    missing.levels <- intersect(x = missing.levels, y = idents)
-  }
+  missing.levels <- setdiff(
+    x = groups.plot,
+    y = unique(x = as.character(x = df$group))
+  )
   if (length(x = missing.levels) > 0) {
     # fill missing idents with zero
     for (i in features) {
@@ -3816,10 +4006,15 @@ ExpressionPlot <- function(
       geom_violin(linewidth = 1 / 4) +
       facet_wrap(~group, ncol = 1, strip.position = "right") +
       theme_classic() +
-      scale_y_discrete(position = "top") +
       scale_x_continuous(position = "bottom", limits = c(lower.limit, NA)) +
+      # name the gene above the column of violins rather than on the y axis
+      ggtitle(label = features[[i]]) +
       theme(
+        plot.title = element_text(size = 8, hjust = 0.5),
         axis.text.y = element_blank(),
+        axis.title.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        axis.line.y = element_blank(),
         axis.text.x = element_text(size = 8),
         axis.title.x = element_blank(),
         strip.background = element_blank(),
@@ -3892,7 +4087,7 @@ VariantPlot <- function(
 #' @return Returns a ggplot2 object
 #' @export
 #' @concept visualization
-#' @importFrom ggplot2 geom_segment geom_text ylim margin labs aes
+#' @importFrom ggplot2 geom_segment geom_text ylim margin labs aes scale_color_identity
 #' @examples
 #' # Define SNPs to mark
 #' variants <- data.frame(
@@ -4108,7 +4303,9 @@ AVITrack <- function(
   } else if (inherits(x = avi, what = "data.frame")) {
     avi <- as.data.frame(x = avi)
     avi <- CheckAVIColumns(avi = avi)
-    keep <- avi[["chromosome"]] == as.character(x = seqnames(x = region)) &
+    # ignore the "chr" prefix, so that "1" matches a region on "chr1"
+    keep <- NormalizeChromosome(x = avi[["chromosome"]]) ==
+      NormalizeChromosome(x = as.character(x = seqnames(x = region))) &
       avi[["position"]] >= start(x = region) &
       avi[["position"]] <= end(x = region)
     avi <- avi[keep, , drop = FALSE]
@@ -4321,12 +4518,23 @@ TilePlot <- function(
     group.by = group.by,
     idents = idents
   )
+  # only compute integration sites for cells that can be shown
+  cells <- cells %||% colnames(x = object[[assay]])
+  cells <- intersect(x = cells, y = names(x = obj.groups))
+  cells <- intersect(x = cells, y = colnames(x = object[[assay]]))
+  if (length(x = cells) == 0) {
+    stop("None of the requested cells are present in the chromatin assay")
+  }
   cutmat <- CutMatrix(
     object = object,
     region = region,
     assay = assay,
+    cells = cells
+  )
+  cutmat <- FillCutMatrix(
+    cutmat = cutmat,
     cells = cells,
-    verbose = FALSE
+    region = region
   )
   colnames(cutmat) <- start(x = region):end(x = region)
   tile.df <- ComputeTile(
@@ -4336,10 +4544,39 @@ TilePlot <- function(
     n = tile.cells,
     order = order.by
   )
-  tile.plot <- CreateTilePlot(df = tile.df, n = tile.cells)
+  tile.plot <- CreateTilePlot(
+    df = tile.df,
+    n = tile.cells,
+    xlim = c(start(x = region), end(x = region))
+  )
   tile.plot <- tile.plot +
     xlab(label = paste0(seqnames(x = region), " position (bp)"))
   return(tile.plot)
+}
+
+# Replace a missing cut matrix with an all-zero matrix
+#
+# CutMatrix returns NULL when no fragment file contains the chromosome of the
+# region, so plots then show zero coverage rather than failing.
+#
+# @param cutmat Output of CutMatrix
+# @param cells Cells in the rows of the cut matrix
+# @param region A GRanges object containing a single region
+# @return The cut matrix, or an all-zero sparse matrix if `cutmat` is NULL
+#' @importFrom Matrix sparseMatrix
+#' @importFrom IRanges width
+FillCutMatrix <- function(cutmat, cells, region) {
+  if (!is.null(x = cutmat)) {
+    return(cutmat)
+  }
+  cutmat <- sparseMatrix(
+    i = integer(length = 0L),
+    j = integer(length = 0L),
+    x = numeric(length = 0L),
+    dims = c(length(x = cells), width(x = region)[[1]]),
+    dimnames = list(cells, NULL)
+  )
+  return(cutmat)
 }
 
 # Create tile plot for a region, given a pre-computed cutmatrix
@@ -4348,7 +4585,6 @@ TilePlot <- function(
 #
 # @param cutmatrix A sparse matrix of Tn5 integration sites per cell
 # @param groups A grouping vector describing the group that each cell belong to
-# @param idents Identities to include. If NULL, use all groups
 # @param order Option for determining how cells are chosen from each group.
 # Options are "total" or "random". "total" will select the top cells based on
 # total number of fragments in the region, "random" will select randomly.
@@ -4358,53 +4594,60 @@ TilePlot <- function(
 #
 # @return Returns a ggplot2 object
 #
-#' @importFrom RcppRoll roll_sum
-#' @importFrom Matrix rowSums
-#' @importFrom tidyr pivot_longer
-#' @importFrom tidyselect all_of
+#' @importFrom Matrix rowSums sparseMatrix
 #' @importFrom utils head
 ComputeTile <- function(
   cutmatrix,
   groups,
   window = 200,
   n = 100,
-  idents = NULL,
   order = "total"
 ) {
-  # for each group, choose n cells based on total counts
+  order <- match.arg(arg = order, choices = c("total", "random"))
+  # for each group, choose n cells
   totals <- rowSums(x = cutmatrix)
+  # cells without a group are not shown
+  groups <- groups[
+    names(x = groups) %in% rownames(x = cutmatrix) & !is.na(x = groups)
+  ]
   unique.groups <- unique(x = groups)
   cells.use <- vector(mode = "character")
   cell.idx <- vector(mode = "numeric")
   for (i in seq_along(along.with = unique.groups)) {
-    tot.use <- totals[names(x = groups[groups == unique.groups[[i]]])]
-    cell.keep <- names(x = head(x = sort(x = tot.use, decreasing = TRUE), n))
+    group.cells <- names(x = groups)[groups == unique.groups[[i]]]
+    if (order == "total") {
+      tot.use <- totals[group.cells]
+      cell.keep <- names(x = head(x = sort(x = tot.use, decreasing = TRUE), n))
+    } else {
+      cell.keep <- sample(
+        x = group.cells, size = min(n, length(x = group.cells))
+      )
+    }
     cell.idx <- c(cell.idx, seq_along(along.with = cell.keep))
     cells.use <- c(cells.use, cell.keep)
   }
   names(x = cell.idx) <- cells.use
-  cutmatrix <- cutmatrix[cells.use, ]
+  cutmatrix <- cutmatrix[cells.use, , drop = FALSE]
 
-  # create sliding window sum of integration sites using RcppRoll
-  # note that this coerces to a dense matrix
-  smoothed <- apply(
-    X = cutmatrix,
-    MARGIN = 1,
-    FUN = roll_sum,
-    n = window,
-    by = window
+  # sum integration sites in consecutive windows, dropping a trailing partial
+  # window so that all tiles have the same width
+  n.pos <- ncol(x = cutmatrix)
+  window <- min(window, n.pos)
+  n.bins <- n.pos %/% window
+  pos.use <- seq_len(length.out = n.bins * window)
+  bin.matrix <- sparseMatrix(
+    i = pos.use,
+    j = (pos.use - 1) %/% window + 1,
+    x = 1,
+    dims = c(n.pos, n.bins)
   )
+  smoothed <- as.matrix(x = cutmatrix %*% bin.matrix)
 
-  # create dataframe
-  smoothed <- as.data.frame(x = smoothed)
-
-  # add extra column as bin ID
-  smoothed$bin <- seq_len(length.out = nrow(x = smoothed))
-  smoothed <- pivot_longer(
-    data = smoothed,
-    cols = all_of(x = cells.use)
+  smoothed <- data.frame(
+    bin = rep(x = seq_len(length.out = n.bins), each = length(x = cells.use)),
+    name = rep(x = cells.use, times = n.bins),
+    value = as.vector(x = smoothed)
   )
-
   smoothed$group <- groups[smoothed$name]
   smoothed$idx <- cell.idx[smoothed$name]
   # label each bin by its centre. Columns are genomic positions and bin k sums
@@ -4414,8 +4657,13 @@ ComputeTile <- function(
   return(smoothed)
 }
 
-#' @importFrom ggplot2 ggplot aes geom_raster ylab scale_fill_gradient scale_y_reverse guides guide_legend geom_hline
-CreateTilePlot <- function(df, n, legend = TRUE) {
+# Create a tile plot from the output of ComputeTile
+#
+# @param df Output of ComputeTile
+# @param n Number of cells shown for each group
+# @param xlim Genomic start and end of the plotted region
+#' @importFrom ggplot2 ggplot aes geom_raster ylab scale_fill_gradient scale_y_reverse guides guide_legend geom_hline coord_cartesian
+CreateTilePlot <- function(df, n, xlim) {
   # create plot
   p <- ggplot(
     data = df,
@@ -4428,7 +4676,7 @@ CreateTilePlot <- function(df, n, legend = TRUE) {
       strip.position = "left"
     ) +
     geom_raster() +
-    theme_browser(legend = legend) +
+    theme_browser() +
     geom_hline(yintercept = c(0, n), linewidth = 0.1) +
     ylab(paste0("Fragments (", n, " cells)")) +
     scale_fill_gradient(low = "white", high = "darkred") +
@@ -4441,6 +4689,7 @@ CreateTilePlot <- function(df, n, legend = TRUE) {
       legend.title = element_text(size = 8),
       legend.text = element_text(size = 8)
     )
+  p <- p + coord_cartesian(xlim = xlim)
   return(p)
 }
 
@@ -4486,6 +4735,10 @@ theme_browser <- function(..., legend = TRUE, axis.text.y = FALSE) {
 
 split_body <- function(df, width = 1000) {
   wd <- df$end - df$start
+  if (wd < 1) {
+    # no room for a one-base arrow in a body clipped to one base
+    return(NULL)
+  }
   nbreak <- wd / width
   if (nbreak > 1) {
     steps <- 0:(nbreak)
@@ -4494,6 +4747,9 @@ split_body <- function(df, width = 1000) {
   } else {
     starts <- df$end
   }
+  # keep each one-base arrow within the (clipped) gene body, as an arrow past
+  # the x-axis limit would be dropped
+  starts <- unique(x = pmax(pmin(starts, df$end - 1), df$start))
   breaks <- data.frame(
     seqnames = df$seqnames[[1]],
     start = starts,
@@ -4502,6 +4758,7 @@ split_body <- function(df, width = 1000) {
     tx_id = df$tx_id[[1]],
     gene_name = df$gene_name[[1]],
     gene_biotype = df$gene_biotype[[1]],
+    plot_key = df$plot_key[[1]],
     type = "arrow"
   )
   return(breaks)
@@ -4510,12 +4767,10 @@ split_body <- function(df, width = 1000) {
 reformat_annotations <- function(
   annotation,
   start.pos,
-  end.pos,
-  collapse_transcript = TRUE
+  end.pos
 ) {
   total.width <- end.pos - start.pos
   tick.freq <- total.width / 8
-  annotation <- annotation[annotation$type == "exon"]
   exons <- as.data.frame(x = annotation, row.names = NULL)
   # keep only the exons within the plotted region, clipping those that cross
   # its boundaries. The genes are selected by overlap with the region but all
@@ -4524,17 +4779,7 @@ reformat_annotations <- function(
   exons <- exons[exons$end >= start.pos & exons$start <= end.pos, , drop = FALSE]
   exons$start <- pmax(exons$start, start.pos)
   exons$end <- pmin(exons$end, end.pos)
-  if (collapse_transcript) {
-    annotation <- split(
-      x = annotation,
-      f = annotation$gene_name
-    )
-  } else {
-    annotation <- split(
-      x = annotation,
-      f = annotation$tx_id
-    )
-  }
+  annotation <- split(x = annotation, f = annotation$plot_key)
   annotation <- lapply(X = annotation, FUN = as.data.frame, row.names = NULL)
 
   # add gene total start / end
@@ -4548,6 +4793,7 @@ reformat_annotations <- function(
       tx_id = annotation[[i]]$tx_id[[1]],
       gene_name = annotation[[i]]$gene_name[[1]],
       gene_biotype = annotation[[i]]$gene_biotype[[1]],
+      plot_key = annotation[[i]]$plot_key[[1]],
       type = "body"
     )
     # trim any that extend beyond region
@@ -4570,22 +4816,17 @@ reformat_annotations <- function(
   # record if genes overlap
   overlap_idx <- record_overlapping(
     annotation = gene_bodies,
-    min.gapwidth = 1000,
-    collapse_transcript = collapse_transcript
+    min.gapwidth = 1000
   )
-  if (collapse_transcript) {
-    gene_bodies$dodge <- overlap_idx[gene_bodies$gene_name]
-    exons$dodge <- overlap_idx[exons$gene_name]
-  } else {
-    gene_bodies$dodge <- overlap_idx[gene_bodies$tx_id]
-    exons$dodge <- overlap_idx[exons$tx_id]
-  }
+  gene_bodies$dodge <- overlap_idx[gene_bodies$plot_key]
+  exons$dodge <- overlap_idx[exons$plot_key]
 
   label_df <- gene_bodies[gene_bodies$type == "body", ]
   label_df$width <- label_df$end - label_df$start
   label_df$position <- label_df$start + (label_df$width / 2)
 
-  onplus <- gene_bodies[gene_bodies$strand %in% c("*", "+"), ]
+  # genes without strand information get no direction arrows
+  onplus <- gene_bodies[gene_bodies$strand == "+", ]
   onminus <- gene_bodies[gene_bodies$strand == "-", ]
 
   return(
@@ -4601,8 +4842,7 @@ reformat_annotations <- function(
 #' @importFrom GenomicRanges makeGRangesFromDataFrame reduce
 record_overlapping <- function(
   annotation,
-  min.gapwidth = 1000,
-  collapse_transcript = TRUE
+  min.gapwidth = 1000
 ) {
   # convert back to granges
   annotation$strand <- "*"
@@ -4620,12 +4860,33 @@ record_overlapping <- function(
       idx[[mrg[[j]]]] <- j
     }
   }
-  if (collapse_transcript) {
-    names(x = idx) <- gr$gene_name
-  } else {
-    names(x = idx) <- gr$tx_id
-  }
+  names(x = idx) <- gr$plot_key
   return(idx)
+}
+
+# Round a positive number up to a number of significant digits
+SignifCeiling <- function(x, digits = 2) {
+  if (!is.finite(x = x) || x <= 0) {
+    return(x)
+  }
+  magnitude <- 10^(floor(x = log10(x = x)) - digits + 1)
+  # signif() guards against floating point error in the division
+  return(ceiling(x = signif(x = x / magnitude, digits = 10)) * magnitude)
+}
+
+# Key used to group annotation ranges into the genes or transcripts drawn by
+# AnnotationPlot. Genes use gene_id where available, because several loci can
+# share a gene name, falling back to the gene name
+AnnotationKey <- function(annotation, collapse_transcript = TRUE) {
+  if (!collapse_transcript) {
+    return(as.character(x = annotation$tx_id))
+  }
+  key <- as.character(x = annotation$gene_name)
+  if (!is.null(x = annotation$gene_id)) {
+    gene.id <- as.character(x = annotation$gene_id)
+    key <- ifelse(test = is.na(x = gene.id), yes = key, no = gene.id)
+  }
+  return(key)
 }
 
 # Resolve the upstream and downstream flanks used by RegionHeatmap/RegionPlot
@@ -4671,6 +4932,68 @@ ResolveRegionFlanks <- function(object, upstream = NULL, downstream = NULL) {
   return(list(upstream = upstream, downstream = downstream))
 }
 
+
+# Check the links argument of CoveragePlot and MultiCoveragePlot
+#
+# @param links NULL, a logical value, or a character vector of link keys.
+# FALSE gives NULL and TRUE gives the default key "linkpeaks".
+CheckLinks <- function(links) {
+  if (isFALSE(x = links)) {
+    return(NULL)
+  }
+  if (isTRUE(x = links)) {
+    return("linkpeaks")
+  }
+  if (!is.null(x = links) && !is.character(x = links)) {
+    stop(
+      "links must be NULL, TRUE, FALSE or a character vector of link keys",
+      call. = FALSE
+    )
+  }
+  return(links)
+}
+
+# Check the smoothing window for RegionHeatmap and RegionPlot
+#
+# @param window Number of bases summed into each bin
+# @param upstream Number of bases plotted upstream of the region centre
+# @param downstream Number of bases plotted downstream of the region centre
+CheckRegionWindow <- function(window, upstream, downstream) {
+  n.bases <- upstream + downstream + 1
+  if (length(x = window) != 1 || !is.numeric(x = window) ||
+        is.na(x = window) || window < 1 || window > n.bases) {
+    stop(
+      "window must be a single number between 1 and the number of bases ",
+      "plotted (upstream + downstream + 1 = ", n.bases, ")"
+    )
+  }
+  invisible(x = NULL)
+}
+
+# Order the groups shown by RegionHeatmap and RegionPlot
+#
+# @param groups Character vector of group names, one per data point
+# @param group.order Order of groups to show. If NULL, groups are unchanged.
+# Groups are only reordered when group.order names every group exactly once
+# @return The groups, as a factor if they were reordered
+OrderRegionGroups <- function(groups, group.order = NULL) {
+  if (is.null(x = group.order)) {
+    return(groups)
+  }
+  group.order <- as.character(x = group.order)
+  unique.groups <- unique(x = as.character(x = groups))
+  if (anyDuplicated(x = group.order) ||
+        !setequal(x = group.order, y = unique.groups)) {
+    warning(
+      "group.order must contain each group exactly once (",
+      paste(unique.groups, collapse = ", "),
+      "). Groups will not be reordered",
+      call. = FALSE
+    )
+    return(groups)
+  }
+  return(factor(x = groups, levels = group.order))
+}
 
 # Label a RegionMatrix result, or a list of them, by assay
 #

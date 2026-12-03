@@ -9,12 +9,14 @@ GetTSSPositions(ranges, biotypes = "protein_coding")
 \arguments{
 \item{ranges}{A GRanges object containing gene annotations.}
 
-\item{biotypes}{Gene biotypes to include. If NULL, use all biotypes in the
-supplied gene annotation.}
+\item{biotypes}{Gene biotypes to include, matched against the \code{gene_biotype}
+(or GENCODE \code{gene_type}) column. If NULL, use all biotypes in the supplied
+gene annotation.}
 }
 \description{
 Get the TSS positions from a set of genomic ranges containing gene positions.
 Ranges can contain exons, introns, UTRs, etc, rather than the whole
-transcript. Only protein coding gene biotypes are included in output.
+transcript. By default, only protein coding gene biotypes are included in
+the output.
 }
 \concept{utilities}

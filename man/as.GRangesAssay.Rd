@@ -40,10 +40,11 @@ annotations for the genome used. It must have the following columns:
 \item \code{type}: Annotation type (e.g. "exon", "gap")
 }}
 
-\item{fragments}{Path to a tabix-indexed fragments file for the data
-contained in the input matrix.}
+\item{fragments}{A \link[=Fragment2-class]{Fragment2} object or a list of \link[=Fragment2-class]{Fragment2}
+objects}
 
-\item{bias}{A Tn5 integration bias matrix vector}
+\item{bias}{A named numeric vector of Tn5 insertion bias, with one element
+for every DNA hexamer}
 
 \item{region.aggregation}{A named list of \code{RegionAggregation-class} objects.}
 

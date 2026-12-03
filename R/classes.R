@@ -1,7 +1,6 @@
 #' @importFrom methods setClass setClassUnion slotNames
 #' @importClassesFrom Matrix CsparseMatrix
 #' @import GenomicRanges
-#' @importClassesFrom InteractionSet GInteractions
 #' @useDynLib Signac
 NULL
 
@@ -44,6 +43,29 @@ setClass(
     seqlevels = "ANY"
   )
 )
+setValidity(Class = "Fragment2", function(object) {
+  if (length(x = object@file.path) != 1) {
+    return("file.path must be a single path")
+  }
+  cells <- object@cells
+  if (!is.null(x = cells)) {
+    if (!is.character(x = cells)) {
+      return("Cells must be NULL or a named character vector")
+    }
+    cell.problem <- CheckFragmentCells(cells = cells)
+    if (!is.null(x = cell.problem)) {
+      return(cell.problem)
+    }
+  }
+  if (
+    !is.null(x = object@seqlevels) &&
+      (!is.character(x = object@seqlevels) ||
+        is.null(x = names(x = object@seqlevels)))
+  ) {
+    return("seqlevels must be NULL or a named character vector")
+  }
+  TRUE
+})
 
 #' The Motif class
 #'
@@ -130,6 +152,15 @@ setValidity(Class = "RegionAggregation", function(object) {
   if (any(is.na(x = object@cells))) {
     return("Cells slot must not contain NA values")
   }
+  if (anyDuplicated(x = object@cells) > 0) {
+    return("Cells slot must not contain duplicated values")
+  }
+  for (s in c("upstream", "downstream")) {
+    value <- methods::slot(object = object, name = s)
+    if (length(x = value) != 1 || is.na(x = value)) {
+      return(paste(s, "must be a single non-missing integer"))
+    }
+  }
   # matrix rows must match cells number
   if (dim(x = object@matrix)[1] != length(x = object@cells)) {
     return("Number of rows in matrix must match length of cells")
@@ -150,7 +181,7 @@ setValidity(Class = "RegionAggregation", function(object) {
   TRUE
 })
 
-#' @slot fragments A list of [Fragment()] objects. Each cell can be linked to
+#' @slot fragments A list of [Fragment2-class] objects. Each cell can be linked to
 #' at most one fragment file, so a cell can appear in only one of these
 #' objects. A fragment object holding no cell information is assumed to contain
 #' every cell in the assay, and so cannot be stored alongside any other
@@ -158,13 +189,11 @@ setValidity(Class = "RegionAggregation", function(object) {
 #' @slot annotation A  [GenomicRanges::GRanges()] object containing
 #' genomic annotations. This should be a GRanges object with the following
 #' columns:
-#' \itemize{
-#'   \item tx_id: Transcript ID
-#'   \item gene_name: Gene name
-#'   \item gene_id: Gene ID
-#'   \item gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")
-#'   \item type: Annotation type (e.g. "exon", "gap")
-#' }
+#' * `tx_id`: Transcript ID
+#' * `gene_name`: Gene name
+#' * `gene_id`: Gene ID
+#' * `gene_biotype`: Gene biotype (e.g. "protein_coding", "lincRNA")
+#' * `type`: Annotation type (e.g. "exon", "gap")
 #' @slot bias A vector containing Tn5 integration bias information
 #' (frequency of Tn5 integration at different kmers). This must be a named
 #' numeric vector where the name of the element corresponds to the DNA sequence
@@ -291,19 +320,18 @@ setClass(
 #' @slot ranges A [GenomicRanges::GRanges()] object describing the
 #' genomic location of features in the object
 #' @slot motifs A [Motif-class] object
-#' @slot fragments A list of [Fragment2-class] objects.
+#' @slot fragments A list of legacy `Fragment` objects (converted to
+#' [Fragment2-class] objects by [as.GRangesAssay()])
 #' @slot seqinfo A [Seqinfo::Seqinfo()] object containing basic
 #' information about the genome sequence used.
 #' @slot annotation A  [GenomicRanges::GRanges()] object containing
 #' genomic annotations. This should be a GRanges object with the following
 #' columns:
-#' \itemize{
-#'   \item tx_id: Transcript ID
-#'   \item gene_name: Gene name
-#'   \item gene_id: Gene ID
-#'   \item gene_biotype: Gene biotype (e.g. "protein_coding", "lincRNA")
-#'   \item type: Annotation type (e.g. "exon", "gap")
-#' }
+#' * `tx_id`: Transcript ID
+#' * `gene_name`: Gene name
+#' * `gene_id`: Gene ID
+#' * `gene_biotype`: Gene biotype (e.g. "protein_coding", "lincRNA")
+#' * `type`: Annotation type (e.g. "exon", "gap")
 #' @slot bias A vector containing Tn5 integration bias information
 #' (frequency of Tn5 integration at different kmers)
 #' @slot positionEnrichment A named list of matrices containing positional

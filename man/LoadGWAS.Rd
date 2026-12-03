@@ -4,10 +4,13 @@
 \alias{LoadGWAS}
 \title{Load GWAS-SSF file}
 \usage{
-LoadGWAS(gwas.file)
+LoadGWAS(gwas.file, ssf.chromosomes = TRUE)
 }
 \arguments{
 \item{gwas.file}{Path to GWAS/QTL summary statistics file (TSV)}
+
+\item{ssf.chromosomes}{Convert the GWAS-SSF chromosome codes 23, 24 and 25
+to X, Y and MT (see Details)}
 }
 \value{
 data.frame with following columns present: chromosome,
@@ -25,6 +28,17 @@ Optional columns: \code{variant_id}, \code{beta}, \code{standard_error}
 
 Column matching is case-insensitive. Also accepts QTL data in the same
 format.
+
+Non-numeric \code{p_value} entries (for example \code{.}) are set to \code{NA}. If
+\code{variant_id} is absent but \code{effect_allele} and \code{other_allele} are present,
+it is constructed as \code{chromosome_position_effect_other} (\code{NA} when an
+allele is missing or empty).
+
+GWAS-SSF codes the human X, Y and mitochondrial chromosomes as \code{23}, \code{24}
+and \code{25}. When \code{ssf.chromosomes = TRUE} and every chromosome is a number
+from 1 to 25, these are converted to \code{X}, \code{Y} and \code{MT}; otherwise the
+chromosome names are unchanged. Set \code{ssf.chromosomes = FALSE} for species
+where chromosomes 23-25 are autosomes.
 }
 \references{
 \doi{10.1101/2022.07.15.500230}

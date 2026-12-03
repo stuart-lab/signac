@@ -3,7 +3,6 @@
 \name{RunTFIDF}
 \alias{RunTFIDF}
 \alias{RunTFIDF.default}
-\alias{RunTFIDF.Assay5}
 \alias{RunTFIDF.StdAssay}
 \alias{RunTFIDF.Seurat}
 \title{Compute the term-frequency inverse-document-frequency}
@@ -16,18 +15,6 @@ RunTFIDF(object, ...)
   method = 1,
   scale.factor = 10000,
   idf = NULL,
-  verbose = TRUE,
-  ...
-)
-
-\method{RunTFIDF}{Assay5}(
-  object,
-  assay = NULL,
-  method = 1,
-  scale.factor = 10000,
-  idf = NULL,
-  layer = "counts",
-  save = "data",
   verbose = TRUE,
   ...
 )
@@ -64,16 +51,16 @@ RunTFIDF(object, ...)
 \item{assay}{Name of assay to use.}
 
 \item{method}{Which TF-IDF implementation to use. Choice of:
-\itemize{
-\item 1: The TF-IDF implementation used by Stuart & Butler et al. 2019
+\enumerate{
+\item The TF-IDF implementation used by Stuart & Butler et al. 2019
 (\doi{10.1101/460147}). This computes
 \eqn{\log(TF \times IDF)}.
-\item 2: The TF-IDF implementation used by Cusanovich & Hill
+\item The TF-IDF implementation used by Cusanovich & Hill
 et al. 2018 (\doi{10.1016/j.cell.2018.06.052}). This
 computes \eqn{TF \times (\log(IDF))}.
-\item 3: The log-TF method used by Andrew Hill.
+\item The log-TF method used by Andrew Hill.
 This computes \eqn{\log(TF) \times \log(IDF)}.
-\item 4: The 10x Genomics method (no TF normalization). This computes
+\item The 10x Genomics method (no TF normalization). This computes
 \eqn{IDF}.
 }}
 
@@ -89,7 +76,9 @@ same method-specific transformation is applied to a supplied IDF as to the
 internally computed one (for example \eqn{\log(1 + IDF)} for methods 2 and
 3), so supplying the IDF computed from the input matrix reproduces the
 result obtained with \code{idf = NULL}. If NULL, compute based on the input data
-matrix.}
+matrix. For split layers (for example after \code{merge()}), the IDF is computed
+across all layers, matching the result after \code{JoinLayers()}. A supplied IDF
+is used for every layer and must match the features of each.}
 
 \item{verbose}{Print progress}
 
@@ -111,7 +100,6 @@ Four different TF-IDF methods are implemented. We recommend using method 1
 \examples{
 mat <- matrix(data = rbinom(n = 25, size = 5, prob = 0.2), nrow = 5)
 RunTFIDF(object = mat)
-RunTFIDF(atac_small[["peaks"]])
 RunTFIDF(atac_small[["peaks"]])
 RunTFIDF(object = atac_small)
 }

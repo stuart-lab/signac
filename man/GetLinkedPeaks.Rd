@@ -3,7 +3,7 @@
 \name{GetLinkedPeaks}
 \alias{GetLinkedPeaks}
 \alias{GetLinkedPeaks.Seurat}
-\alias{GetLinkedPeaks.Assay5}
+\alias{GetLinkedPeaks.StdAssay}
 \alias{GetLinkedPeaks.ChromatinAssay5}
 \title{Get peaks linked to genes}
 \usage{
@@ -11,7 +11,7 @@ GetLinkedPeaks(object, ...)
 
 \method{GetLinkedPeaks}{Seurat}(object, features, key, assay = NULL, min.abs.score = 0, ...)
 
-\method{GetLinkedPeaks}{Assay5}(object, ...)
+\method{GetLinkedPeaks}{StdAssay}(object, ...)
 
 \method{GetLinkedPeaks}{ChromatinAssay5}(object, features, key, min.abs.score = 0, ...)
 }
@@ -30,7 +30,8 @@ GetLinkedPeaks(object, ...)
 be returned}
 }
 \value{
-Returns a character vector of genes
+Returns a character vector of peaks (the \code{peak} link column if
+present, otherwise the first anchor as chr:start-end)
 }
 \description{
 Retrieve genomic link information for a given set of genes.

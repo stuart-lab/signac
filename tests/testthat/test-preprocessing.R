@@ -32,7 +32,7 @@ test_that("BinarizeCounts.Assay binarizes counts", {
   expect_equal(sum(vals == 1), sum(m > 0))
 })
 
-test_that("BinarizeCounts.Assay5 binarizes counts", {
+test_that("BinarizeCounts.StdAssay binarizes counts", {
   m <- matrix(sample(0:5, 100, replace = TRUE), 10, 10)
   rownames(m) <- paste0("p", 1:10)
   colnames(m) <- paste0("c", 1:10)
@@ -72,6 +72,23 @@ test_that("DownsampleFeatures works", {
       "chr1:1250624-1251529",
       "chr1:860139-860923"
     )
+  )
+})
+
+test_that("DownsampleFeatures sets variable features for the requested assay", {
+  set.seed(1)
+  obj <- atac_small
+  obj[["peaks2"]] <- obj[["peaks"]]
+  vf.default <- VariableFeatures(object = obj[["peaks"]])
+  res <- DownsampleFeatures(
+    object = obj, assay = "peaks2", n = 10, verbose = FALSE
+  )
+  vf.peaks2 <- VariableFeatures(object = res[["peaks2"]])
+  expect_length(object = vf.peaks2, n = 10)
+  expect_true(all(vf.peaks2 %in% rownames(x = obj[["peaks2"]])))
+  # the default assay is left unchanged
+  expect_identical(
+    object = VariableFeatures(object = res[["peaks"]]), expected = vf.default
   )
 })
 
@@ -138,7 +155,7 @@ test_that("FindTopFeatures.default works", {
   expect_true("count" %in% colnames(res))
 })
 
-test_that("FindTopFeatures.Assay5 populates VariableFeatures", {
+test_that("FindTopFeatures.StdAssay populates VariableFeatures", {
   obj <- atac_small[["peaks"]]
   VariableFeatures(obj) <- NULL
   res <- FindTopFeatures(obj, verbose = FALSE)
@@ -185,7 +202,7 @@ test_that("FindTopFeatures with NULL min.cutoff sets all features as variable", 
   expect_equal(length(VariableFeatures(res)), nrow(obj[["peaks"]]))
 })
 
-test_that("FindTopFeatures Assay5 with numeric min.cutoff = 0 filters out zero-count", {
+test_that("FindTopFeatures StdAssay with numeric min.cutoff = 0 filters out zero-count", {
   obj <- atac_small[["peaks"]]
   res <- FindTopFeatures(obj, min.cutoff = 0, verbose = FALSE)
   feature_meta <- res[[]]
@@ -287,6 +304,72 @@ test_that("PearsonResidualVar handles edge cases", {
   expect_equal(nrow(result[result$mean > 0, ]), 2)
   expect_equal(result$mean[1], 1.2, tolerance = 1e-10)
   expect_equal(result$mean[3], 0.4, tolerance = 1e-10)
+})
+
+test_that("PearsonResidualVar matches analytic Pearson residuals with depth", {
+  # dense reference implementation of Lause et al. (2021), as in scanpy
+  # highly_variable_genes(flavor = "pearson_residuals")
+  lause_var <- function(x, theta) {
+    x <- as.matrix(x = x)
+    x <- x[, colSums(x = x) > 0, drop = FALSE]
+    mu <- outer(X = rowSums(x = x), Y = colSums(x = x)) / sum(x)
+    clip <- sqrt(x = ncol(x = x))
+    r <- pmin(pmax((x - mu) / sqrt(mu + mu^2 / theta), -clip), clip)
+    v <- rowMeans(x = r^2) - rowMeans(x = r)^2
+    v[rowSums(x = x) == 0] <- 0
+    v
+  }
+  set.seed(7)
+  depth <- round(rlnorm(n = 60, meanlog = log(200), sdlog = 0.8))
+  p <- rgamma(n = 40, shape = 0.5)
+  p <- p / sum(p)
+  m <- matrix(
+    data = rnbinom(n = 40 * 60, size = 10, mu = outer(X = p, Y = depth)),
+    nrow = 40
+  )
+  m[, 5] <- 0 # a cell with no counts
+  m[3, ] <- 0 # a feature with no counts
+  m <- as(m, "CsparseMatrix")
+  rownames(m) <- paste0("f", 1:40)
+  for (theta in c(10, 100)) {
+    res <- PearsonResidualVar(
+      object = m, theta = theta, min.counts = 0, ncell.batch = 7,
+      verbose = FALSE
+    )
+    expect_equal(
+      res$ResidualVariance, unname(lause_var(x = m, theta = theta)),
+      tolerance = 1e-10
+    )
+  }
+})
+
+test_that("PearsonResidualVar is not driven by sequencing depth", {
+  # null data with no biological variability but variable depth: residual
+  # variance should not follow the feature mean
+  set.seed(11)
+  depth <- round(rlnorm(n = 300, meanlog = log(2000), sdlog = 0.8))
+  p <- rgamma(n = 200, shape = 0.5)
+  p <- p / sum(p)
+  m <- matrix(
+    data = rnbinom(n = 200 * 300, size = 10, mu = outer(X = p, Y = depth)),
+    nrow = 200
+  )
+  # 20 features 3x higher in half the cells
+  m[1:20, 151:300] <- rnbinom(
+    n = 20 * 150, size = 10, mu = outer(X = p[1:20], Y = depth[151:300]) * 3
+  )
+  m <- as(m, "CsparseMatrix")
+  rownames(m) <- paste0("f", 1:200)
+  res <- PearsonResidualVar(
+    object = m, theta = 10, min.counts = 0, verbose = FALSE
+  )
+  null <- 21:200
+  expect_lt(
+    abs(cor(log(res$mean[null]), res$ResidualVariance[null], method = "s")),
+    0.5
+  )
+  top <- order(res$ResidualVariance, decreasing = TRUE)[1:20]
+  expect_gte(sum(top %in% 1:20), 15)
 })
 
 test_that("PearsonResidualVar.default returns variance per feature", {
@@ -443,6 +526,110 @@ test_that("RunTFIDF default with empty cells warning", {
   )
 })
 
+test_that("RunTFIDF on split layers matches the joined layer", {
+  objs <- SplitLayerObjects()
+  for (method in 1:4) {
+    split.res <- suppressWarnings(RunTFIDF(
+      object = objs$split, method = method, verbose = FALSE
+    ))
+    joined.res <- suppressWarnings(RunTFIDF(
+      object = objs$joined, method = method, verbose = FALSE
+    ))
+    expect_setequal(
+      object = Layers(object = split.res[["peaks"]], search = "data"),
+      expected = c("data.1", "data.2")
+    )
+    expect_equal(
+      object = Signac:::GetLayerData(
+        object = split.res[["peaks"]], layer = "data"
+      ),
+      expected = LayerData(object = joined.res[["peaks"]], layer = "data"),
+      info = paste("method", method)
+    )
+  }
+})
+
+test_that("RunTFIDF global IDF handles interleaved and uneven split layers", {
+  objs <- SplitLayerObjects()
+  joined <- objs$joined
+  split.peaks <- SplitAssayInterleaved(assay = joined[["peaks"]])
+  res <- suppressWarnings(RunTFIDF(object = split.peaks, verbose = FALSE))
+  expected <- suppressWarnings(RunTFIDF(
+    object = joined[["peaks"]], verbose = FALSE
+  ))
+  expect_equal(
+    object = Signac:::GetLayerData(object = res, layer = "data"),
+    expected = LayerData(object = expected, layer = "data")
+  )
+  # a feature missing from one layer has no counts in its cells, as after
+  # JoinLayers()
+  obj <- atac_small
+  suppressWarnings(
+    expr = obj[["RNA"]] <- as(object = obj[["RNA"]], Class = "Assay5")
+  )
+  genes <- rownames(x = obj[["RNA"]])
+  a <- subset(
+    x = obj[["RNA"]], cells = colnames(x = obj)[1:30],
+    features = genes[-(1:20)]
+  )
+  b <- subset(
+    x = obj[["RNA"]], cells = colnames(x = obj)[31:100],
+    features = genes[-(21:40)]
+  )
+  merged <- suppressWarnings(merge(x = a, y = b))
+  res <- suppressWarnings(RunTFIDF(object = merged, verbose = FALSE))
+  joined.rna <- SeuratObject::JoinLayers(object = merged)
+  expected <- suppressWarnings(RunTFIDF(object = joined.rna, verbose = FALSE))
+  features <- rownames(x = joined.rna)
+  expect_equal(
+    object = Signac:::GetLayerData(
+      object = res, layer = "data", features = features
+    ),
+    expected = LayerData(object = expected, layer = "data")[features, ]
+  )
+})
+
+test_that("RunTFIDF uses a supplied IDF for every split layer", {
+  objs <- SplitLayerObjects()
+  idf <- rep(x = 2, times = nrow(x = objs$split[["peaks"]]))
+  res <- RunTFIDF(object = objs$split, idf = idf, verbose = FALSE)
+  expected <- RunTFIDF(object = objs$joined, idf = idf, verbose = FALSE)
+  expect_equal(
+    object = Signac:::GetLayerData(object = res[["peaks"]], layer = "data"),
+    expected = LayerData(object = expected[["peaks"]], layer = "data")
+  )
+})
+
+test_that("RunTFIDF computes a global IDF from BPCells split layers", {
+  skip_if_not_installed("BPCells")
+  objs <- SplitLayerObjects()
+  assay <- objs$split[["peaks"]]
+  dirs <- c(tempfile(), tempfile())
+  withr::defer(unlink(x = dirs, recursive = TRUE))
+  for (i in 1:2) {
+    l <- paste0("counts.", i)
+    LayerData(object = assay, layer = l) <- suppressMessages(
+      BPCells::write_matrix_dir(
+        mat = as(LayerData(object = assay, layer = l), "dgCMatrix"),
+        dir = dirs[i]
+      )
+    )
+  }
+  res <- suppressWarnings(RunTFIDF(object = assay, verbose = FALSE))
+  expected <- suppressWarnings(RunTFIDF(
+    object = objs$joined[["peaks"]], verbose = FALSE
+  ))
+  expect_equal(
+    object = as(
+      object = Signac:::GetLayerData(object = res, layer = "data"),
+      Class = "dgCMatrix"
+    ),
+    expected = LayerData(object = expected, layer = "data"),
+    # BPCells computes in single precision
+    tolerance = 1e-6
+  )
+})
+
 # FitMeanVar -------------------------------------------------------------------
 
 test_that("FitMeanVar fits successfully on a larger sparse matrix", {
@@ -545,6 +732,83 @@ test_that("ATACqc does not overwrite existing metadata columns", {
   expect_false(all(res2$TSS_enrichment == 0.5))
 })
 
+test_that("ATACqc computes QC only for the requested cells", {
+  if (nchar(Sys.which("fragtk")) == 0) {
+    skip("fragtk not installed")
+  }
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  annotations <- Annotation(object = atac_small)
+  all.qc <- ATACqc(object = fpath, annotations = annotations, verbose = FALSE)
+  barcodes <- head(x = rownames(x = all.qc), n = 10)
+  sub.qc <- ATACqc(
+    object = fpath, annotations = annotations, cells = barcodes,
+    verbose = FALSE
+  )
+  expect_setequal(object = rownames(x = sub.qc), expected = barcodes)
+  expect_equal(object = sub.qc[barcodes, ], expected = all.qc[barcodes, ])
+
+  # a fragment object restricts fragtk to its own cells
+  outdir <- tempfile(pattern = "atacqc")
+  dir.create(path = outdir)
+  withr::defer(unlink(x = outdir, recursive = TRUE))
+  cells <- head(x = colnames(x = atac_small), n = 20)
+  frags <- CreateFragmentObject(
+    path = fpath, cells = cells, tolerance = 0.5, verbose = FALSE
+  )
+  frag.qc <- ATACqc(
+    object = frags, annotations = annotations, outdir = outdir,
+    cleanup = FALSE, verbose = FALSE
+  )
+  fragtk.out <- read.table(
+    file = list.files(
+      path = outdir, pattern = "signac_fragtk_qc", full.names = TRUE
+    ),
+    header = TRUE, row.names = 1, sep = "\t"
+  )
+  expect_true(all(rownames(x = fragtk.out) %in% cells))
+  expect_true(all(rownames(x = frag.qc) %in% cells))
+  expect_equal(
+    object = frag.qc,
+    expected = all.qc[rownames(x = frag.qc), ],
+    ignore_attr = TRUE
+  )
+})
+
+test_that("RunSVD with pca = TRUE removes zero-variance features", {
+  set.seed(1)
+  m <- matrix(data = rnorm(n = 40 * 30), nrow = 40)
+  rownames(x = m) <- paste0("f", 1:40)
+  colnames(x = m) <- paste0("c", 1:30)
+  m.const <- m
+  m.const[1, ] <- 0
+  m.const[2, ] <- 3.7
+  for (input in list(m.const, as(object = m.const, Class = "CsparseMatrix"))) {
+    res <- expect_warning(
+      object = RunSVD(object = input, n = 5, pca = TRUE, verbose = FALSE),
+      regexp = "2 features with zero variance"
+    )
+    expect_false(anyNA(x = Embeddings(object = res)))
+    expect_equal(
+      object = rownames(x = Loadings(object = res)),
+      expected = rownames(x = m)[-(1:2)]
+    )
+    expected <- RunSVD(
+      object = m.const[-(1:2), ], n = 5, pca = TRUE, verbose = FALSE
+    )
+    expect_equal(
+      object = abs(x = Embeddings(object = res)),
+      expected = abs(x = Embeddings(object = expected)),
+      tolerance = 1e-6
+    )
+  }
+  expect_error(
+    object = RunSVD(
+      object = m.const[1:2, ], n = 1, pca = TRUE, verbose = FALSE
+    ),
+    regexp = "None of the requested features have any variance"
+  )
+})
+
 test_that("FeatureMatrix works", {
   computed_fmat <- readRDS("../testdata/featurematrix.rds")
   fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
@@ -629,6 +893,79 @@ test_that("FindTopFeatures handles layers with different features", {
     object = unname(obj = meta[[count.col]]),
     expected = unname(obj = expected[rownames(x = meta)])
   )
+})
+
+test_that("Re-running a variable feature method makes it the current one", {
+  obj <- FindTopFeatures(
+    object = atac_small, min.cutoff = "q50", verbose = FALSE
+  )
+  obj <- suppressWarnings(
+    FitMeanVar(object = obj, nfeatures = 30, verbose = FALSE)
+  )
+  expect_length(object = VariableFeatures(object = obj), n = 30)
+
+  ftf <- FindTopFeatures(object = obj, min.cutoff = "q90", verbose = FALSE)
+  expected <- VariableFeatures(
+    object = FindTopFeatures(
+      object = atac_small, min.cutoff = "q90", verbose = FALSE
+    )
+  )
+  expect_setequal(object = VariableFeatures(object = ftf), expected = expected)
+  cols <- colnames(x = ftf[["peaks"]][[]])
+  expect_equal(sum(cols == "vf_topfeatures_counts_rank"), 1)
+  expect_identical(
+    object = tail(x = cols, n = 4),
+    expected = paste0(
+      "vf_topfeatures_counts_", c("count", "percentile", "rank", "variable")
+    )
+  )
+
+  prv <- PearsonResidualVar(
+    object = obj, nfeatures = 25, min.counts = 1, verbose = FALSE
+  )
+  expect_length(object = VariableFeatures(object = prv), n = 25)
+  prv <- FindTopFeatures(object = prv, min.cutoff = "q90", verbose = FALSE)
+  expect_setequal(object = VariableFeatures(object = prv), expected = expected)
+
+  # re-running FitMeanVar moves its columns to the end
+  fmv <- suppressWarnings(
+    FitMeanVar(object = ftf, nfeatures = 20, verbose = FALSE)
+  )
+  expect_length(object = VariableFeatures(object = fmv), n = 20)
+  cols <- colnames(x = fmv[["peaks"]][[]])
+  expect_equal(sum(cols == "vf_dsLoess_counts_rank"), 1)
+  expect_true(
+    max(grep(pattern = "^vf_topfeatures_", x = cols)) <
+      min(grep(pattern = "^vf_dsLoess_", x = cols))
+  )
+})
+
+test_that("RegionStats replaces existing columns when re-run", {
+  skip_if_not_installed("Biostrings")
+  skip_if_not_installed("Rsamtools")
+
+  genome_seqs <- Biostrings::DNAStringSet(c(
+    chr1 = paste(rep("A", 100), collapse = ""),
+    chr2 = paste(rep("C", 100), collapse = "")
+  ))
+  fa <- tempfile(fileext = ".fa")
+  Biostrings::writeXStringSet(genome_seqs, filepath = fa)
+  Rsamtools::indexFa(fa)
+  on.exit(unlink(c(fa, paste0(fa, ".fai"))), add = TRUE)
+  genome <- Rsamtools::FaFile(fa)
+
+  counts <- as(matrix(data = 1:6, nrow = 2), "CsparseMatrix")
+  rownames(counts) <- c("chr1:1-50", "chr2:1-50")
+  colnames(counts) <- paste0("c", 1:3)
+  assay <- suppressWarnings(CreateGRangesAssay(counts = counts))
+  assay <- suppressWarnings(RegionStats(object = assay, genome = genome))
+  expect_equal(object = unname(obj = assay[["GC.percent"]][, 1]), c(0, 100))
+
+  assay[["GC.percent"]] <- c(-1, -1)
+  assay <- suppressWarnings(RegionStats(object = assay, genome = genome))
+  meta <- assay[[]]
+  expect_equal(sum(colnames(x = meta) == "GC.percent"), 1)
+  expect_equal(object = unname(obj = meta$GC.percent), expected = c(0, 100))
 })
 
 # Regression tests -------------------------------------------------------------
@@ -787,4 +1124,324 @@ test_that("FitMeanVar gives a clear error when the fit is impossible", {
     FitMeanVar(object = m, min.cutoff = 0, verbose = FALSE),
     regexp = "Too few features with distinct mean values"
   )
+})
+
+# Split layers -----------------------------------------------------------------
+
+test_that("BinarizeCounts binarizes every split counts layer", {
+  objs <- SplitLayerObjects()
+  expected <- LayerData(
+    object = BinarizeCounts(object = objs$joined[["peaks"]], verbose = FALSE),
+    layer = "counts"
+  )
+  for (input in list(objs$split, objs$split[["peaks"]])) {
+    res <- BinarizeCounts(object = input, verbose = FALSE)
+    assay <- if (inherits(x = res, what = "Seurat")) res[["peaks"]] else res
+    # no joined "counts" layer is added next to the split layers
+    expect_identical(
+      object = Layers(object = assay),
+      expected = c("counts.1", "counts.2", "data.1", "data.2")
+    )
+    for (l in c("counts.1", "counts.2")) {
+      mat <- LayerData(object = assay, layer = l)
+      expect_identical(
+        object = colnames(x = mat),
+        expected = Cells(x = objs$split[["peaks"]], layer = l)
+      )
+      expect_true(object = all(mat@x == 1))
+    }
+    expect_identical(
+      object = LayerData(object = JoinLayers(object = assay), layer = "counts"),
+      expected = expected
+    )
+  }
+})
+
+test_that("RunTFIDF saves split layers requested by name in matching layers", {
+  objs <- SplitLayerObjects()
+  assay <- objs$split[["peaks"]]
+  counts.2 <- LayerData(object = assay, layer = "counts.2")
+  expected <- suppressWarnings(RunTFIDF(object = assay, verbose = FALSE))
+  res <- suppressWarnings(RunTFIDF(
+    object = assay, layer = c("counts.1", "counts.2"), verbose = FALSE
+  ))
+  # the input counts are not overwritten
+  expect_identical(
+    object = LayerData(object = res, layer = "counts.2"),
+    expected = counts.2
+  )
+  expect_setequal(
+    object = Layers(object = res),
+    expected = c("counts.1", "counts.2", "data.1", "data.2")
+  )
+  for (l in c("data.1", "data.2")) {
+    expect_equal(
+      object = LayerData(object = res, layer = l),
+      expected = LayerData(object = expected, layer = l)
+    )
+  }
+  # saving into another input layer is an error
+  expect_error(
+    RunTFIDF(
+      object = assay, layer = c("counts.1", "counts.2"),
+      save = c("counts.2", "data.2"), verbose = FALSE
+    ),
+    regexp = "overwrite input layer"
+  )
+  expect_error(
+    RunTFIDF(
+      object = assay, layer = c("counts.1", "counts.2"),
+      save = c("a", "b", "c"), verbose = FALSE
+    ),
+    regexp = "single layer name or one name for each layer"
+  )
+})
+
+test_that("RunTFIDF handles a split layer whose features have no counts", {
+  counts <- LayerData(object = atac_small[["peaks"]], layer = "counts")
+  empty <- sparseMatrix(
+    i = integer(0), j = integer(0), x = numeric(0), dims = c(5, 50),
+    dimnames = list(paste0("chr9-", 1:5, "-", 2:6), colnames(counts)[51:100])
+  )
+  obj <- CreateAssay5Object(counts = list(
+    counts.1 = counts[, 1:50],
+    counts.2 = empty
+  ))
+  res <- suppressWarnings(RunTFIDF(object = obj, verbose = FALSE))
+  expect_equal(
+    object = sum(abs(LayerData(object = res, layer = "data.2"))),
+    expected = 0
+  )
+  expected <- suppressWarnings(RunTFIDF(
+    object = JoinLayers(object = obj), verbose = FALSE
+  ))
+  expect_equal(
+    object = LayerData(object = res, layer = "data.1"),
+    expected = LayerData(object = expected, layer = "data")[
+      rownames(x = counts), colnames(x = counts)[1:50]
+    ]
+  )
+})
+
+test_that("FitMeanVar fits features outside the sampled mean range", {
+  set.seed(1)
+  # many features with distinct means in the lowest bin, so that the feature
+  # with the lowest mean is not always sampled for the loess fit
+  m <- c(runif(n = 1000, min = 0.001, max = 0.0012), runif(n = 2000, 0.01, 5))
+  df <- data.frame(mean = m, variance = m * (1 + runif(n = 3000)))
+  res <- FitMeanVar(object = df, verbose = FALSE)
+  expect_false(anyNA(x = res$log.variance.expected))
+  expect_true(all(is.finite(x = res$variance.residual)))
+})
+
+test_that("FitMeanVar and PearsonResidualVar accept nfeatures = NA", {
+  counts <- LayerData(object = atac_small[["peaks"]], layer = "counts")
+  res <- suppressWarnings(FitMeanVar(
+    object = counts, nfeatures = NA, min.cutoff = 1, verbose = FALSE
+  ))
+  expect_equal(object = nrow(x = res), expected = nrow(x = counts))
+  expect_false("variable" %in% colnames(x = res))
+
+  # explicitly set variable features are left untouched
+  assay <- atac_small[["peaks"]]
+  vf <- rownames(x = assay)[1:5]
+  VariableFeatures(object = assay) <- vf
+  fmv <- suppressWarnings(FitMeanVar(
+    object = assay, nfeatures = NA, min.cutoff = 1, verbose = FALSE
+  ))
+  expect_identical(object = VariableFeatures(object = fmv), expected = vf)
+  expect_true("vf_dsLoess_counts_variance.residual" %in% colnames(fmv[[]]))
+  prv <- PearsonResidualVar(
+    object = assay, nfeatures = NA, min.counts = 1, verbose = FALSE
+  )
+  expect_identical(object = VariableFeatures(object = prv), expected = vf)
+  expect_true("vf_pearson_counts_ResidualVariance" %in% colnames(prv[[]]))
+
+  # an assay with no variable features does not gain any
+  assay <- atac_small[["peaks"]]
+  expect_length(object = VariableFeatures(object = assay), n = 0)
+  fmv <- suppressWarnings(FitMeanVar(
+    object = assay, nfeatures = NA, min.cutoff = 1, verbose = FALSE
+  ))
+  expect_length(object = VariableFeatures(object = fmv), n = 0)
+  prv <- PearsonResidualVar(
+    object = assay, nfeatures = NA, min.counts = 1, verbose = FALSE
+  )
+  expect_length(object = VariableFeatures(object = prv), n = 0)
+
+  # variable features derived from another method's metadata are preserved
+  other <- FindTopFeatures(
+    object = atac_small[["peaks"]], min.cutoff = "q50", verbose = FALSE
+  )
+  vf.other <- VariableFeatures(object = other)
+  fmv <- suppressWarnings(FitMeanVar(
+    object = other, nfeatures = NA, min.cutoff = 1, verbose = FALSE
+  ))
+  expect_identical(object = VariableFeatures(object = fmv), expected = vf.other)
+})
+
+test_that("Split-layer variable features prefer features in every layer", {
+  counts <- LayerData(object = atac_small[["peaks"]], layer = "counts")
+  # the second layer holds only the first 50 features
+  obj <- CreateAssay5Object(counts = list(
+    counts.1 = counts[, 1:50],
+    counts.2 = counts[1:50, 51:100]
+  ))
+  shared <- rownames(x = counts)[1:50]
+  fmv <- suppressWarnings(FitMeanVar(
+    object = obj, layer = "counts", nfeatures = 30, min.cutoff = 0,
+    verbose = FALSE
+  ))
+  expect_length(object = VariableFeatures(object = fmv), n = 30)
+  expect_true(all(VariableFeatures(object = fmv) %in% shared))
+  prv <- PearsonResidualVar(
+    object = obj, nfeatures = 30, min.counts = NULL, verbose = FALSE
+  )
+  expect_length(object = VariableFeatures(object = prv), n = 30)
+  expect_true(all(VariableFeatures(object = prv) %in% shared))
+  # the statistics for every feature of each layer are still stored
+  meta <- prv[[]]
+  expect_false(anyNA(x = meta[["vf_pearson_counts.1_ResidualVariance"]]))
+  # when too few features are in every layer, features in fewer layers fill
+  # the remaining places after the shared features
+  fmv <- suppressWarnings(FitMeanVar(
+    object = obj, layer = "counts", nfeatures = 70, min.cutoff = 0,
+    verbose = FALSE
+  ))
+  expect_length(object = VariableFeatures(object = fmv), n = 70)
+  expect_true(all(shared %in% VariableFeatures(object = fmv)[1:50]))
+})
+
+test_that("Split-layer variable features are set for disjoint layers", {
+  counts <- LayerData(object = atac_small[["peaks"]], layer = "counts")
+  obj <- CreateAssay5Object(counts = list(
+    counts.1 = counts[1:50, 1:50],
+    counts.2 = counts[51:100, 51:100]
+  ))
+  fmv <- suppressWarnings(FitMeanVar(
+    object = obj, layer = "counts", nfeatures = 30, min.cutoff = 1,
+    verbose = FALSE
+  ))
+  expect_length(object = VariableFeatures(object = fmv), n = 30)
+  prv <- PearsonResidualVar(
+    object = obj, nfeatures = 30, min.counts = NULL, verbose = FALSE
+  )
+  expect_length(object = VariableFeatures(object = prv), n = 30)
+  # features failing min.cutoff in their only layer are still not selected
+  low <- c(
+    names(x = which(x = rowSums(x = counts[1:50, 1:50]) < 1)),
+    names(x = which(x = rowSums(x = counts[51:100, 51:100]) < 1))
+  )
+  expect_false(any(VariableFeatures(object = fmv) %in% low))
+})
+
+# Stand-in fragtk script that reports a version and then runs the given lines;
+# returns its path and an output directory, both removed when the test ends
+local_fake_fragtk <- function(lines, env = parent.frame()) {
+  fake <- tempfile(pattern = "fakefragtk")
+  writeLines(
+    text = c(
+      "#!/bin/sh",
+      "if [ \"$1\" = \"--version\" ]; then echo 'fragtk 99.0.0'; exit 0; fi",
+      lines
+    ),
+    con = fake
+  )
+  Sys.chmod(paths = fake, mode = "0755")
+  outdir <- tempfile(pattern = "atacqc")
+  dir.create(path = outdir)
+  withr::defer(unlink(x = c(fake, outdir), recursive = TRUE), envir = env)
+  return(list(path = fake, outdir = outdir))
+}
+
+test_that("ATACqc reports fragtk error output when verbose = FALSE", {
+  skip_on_os(os = "windows")
+  fake <- local_fake_fragtk(
+    lines = c("echo 'fake fragtk failure' >&2", "exit 3")
+  )
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  expect_error(
+    ATACqc(
+      object = fpath, annotations = Annotation(object = atac_small),
+      fragtk.path = fake$path, cells = colnames(x = atac_small)[1:5],
+      outdir = fake$outdir, verbose = FALSE
+    ),
+    regexp = "exit code \\(3\\):\nfake fragtk failure"
+  )
+  # temporary files are removed when fragtk fails
+  expect_length(object = list.files(path = fake$outdir), n = 0)
+})
+
+test_that("ATACqc errors when fragtk logs an error but exits with status 0", {
+  skip_on_os(os = "windows")
+  # fragtk can log an error, write a header-only output file, and exit 0
+  fake <- local_fake_fragtk(lines = c(
+    "while [ $# -gt 0 ]; do",
+    "  if [ \"$1\" = \"--outfile\" ]; then out=\"$2\"; fi",
+    "  shift",
+    "done",
+    "printf 'cell\\tnucleosome_signal\\n' > \"$out\"",
+    "echo ' 2026-01-01T00:00:00Z ERROR fragtk::reader > bad input' >&2",
+    "exit 0"
+  ))
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  expect_error(
+    ATACqc(
+      object = fpath, annotations = Annotation(object = atac_small),
+      fragtk.path = fake$path, outdir = fake$outdir, verbose = FALSE
+    ),
+    regexp = "fragtk reported an error:\n.*bad input"
+  )
+  expect_length(object = list.files(path = fake$outdir), n = 0)
+  # the logged error is also detected when stderr is shown
+  expect_error(
+    suppressMessages(ATACqc(
+      object = fpath, annotations = Annotation(object = atac_small),
+      fragtk.path = fake$path, outdir = fake$outdir, verbose = TRUE
+    )),
+    regexp = "fragtk reported an error:\n.*bad input"
+  )
+  expect_length(object = list.files(path = fake$outdir), n = 0)
+})
+
+test_that("ATACqc shows fragtk stderr when verbose = TRUE", {
+  skip_on_os(os = "windows")
+  fake <- local_fake_fragtk(lines = c(
+    "while [ $# -gt 0 ]; do",
+    "  if [ \"$1\" = \"--outfile\" ]; then out=\"$2\"; fi",
+    "  shift",
+    "done",
+    "printf 'cell\\tnucleosome_signal\\n' > \"$out\"",
+    "echo ' 2026-01-01T00:00:00Z INFO fragtk::qc > done' >&2",
+    "exit 0"
+  ))
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  expect_message(
+    suppressWarnings(ATACqc(
+      object = fpath, annotations = Annotation(object = atac_small),
+      fragtk.path = fake$path, outdir = fake$outdir, verbose = TRUE
+    )),
+    regexp = "INFO fragtk::qc > done"
+  )
+})
+
+test_that("ATACqc warns when fragtk returns no cells", {
+  skip_on_os(os = "windows")
+  fake <- local_fake_fragtk(lines = c(
+    "while [ $# -gt 0 ]; do",
+    "  if [ \"$1\" = \"--outfile\" ]; then out=\"$2\"; fi",
+    "  shift",
+    "done",
+    "printf 'cell\\tnucleosome_signal\\n' > \"$out\"",
+    "exit 0"
+  ))
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  expect_warning(
+    md <- ATACqc(
+      object = fpath, annotations = Annotation(object = atac_small),
+      fragtk.path = fake$path, outdir = fake$outdir, verbose = FALSE
+    ),
+    regexp = "returned no cells"
+  )
+  expect_equal(object = nrow(x = md), expected = 0)
 })

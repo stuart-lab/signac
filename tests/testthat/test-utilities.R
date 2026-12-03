@@ -72,12 +72,13 @@ test_that("AverageCountMatrix subsets to the requested idents", {
   )
 })
 
+
 test_that("AverageCountMatrix errors on missing layer", {
   expect_error(
     Signac:::AverageCountMatrix(
       object = atac_small, layer = "nonexistent_layer"
     ),
-    regexp = "layer is not present"
+    regexp = "Requested layer not found"
   )
 })
 
@@ -215,7 +216,6 @@ test_that("corSparse errors on incompatible dimensions", {
 test_that("SparseRowVar matches base::apply variance for sparse input", {
   m <- as(matrix(1:20, 4, 5), "CsparseMatrix")
   expect_equal(Signac:::SparseRowVar(m), apply(as.matrix(m), 1, var))
-  expect_equal(Signac:::SparseColVar(m), apply(as.matrix(m), 2, var))
 })
 
 test_that("SparseSpearmanCor matches stats::cor(method='spearman') on dense", {
@@ -248,7 +248,7 @@ test_that("SubsetMatrix filters by min.rows/min.cols thresholds", {
   expect_equal(colnames(out), c("A", "B"))
   # min.rows = 3 keeps only the row and column with 3 or more nonzero entries
   out3 <- SubsetMatrix(mat, min.rows = 3, min.cols = 3, max.row.val = 10)
-  expect_equal(out3, 1)
+  expect_equal(out3, mat[1, 1, drop = FALSE])
   # max.col.val excludes columns whose max equals or exceeds the cutoff
   out2 <- SubsetMatrix(mat, max.row.val = 10, max.col.val = 0.5)
   # No column has max < 0.5 since each retained column has at least one 1
@@ -533,7 +533,102 @@ test_that("MatchRegionStats matches GC distribution", {
   )
 })
 
-# ExtractCell / ExtractField / IsMatrixEmpty / isRemote -----------------------
+test_that("MatchRegionStats follows query frequencies when GC values tie", {
+  # many query regions share a GC value, so the background should follow the
+  # query frequencies rather than draw once per distinct value. Tied
+  # candidates are split at random between query regions sharing a value, so
+  # the counts are close to, but not exactly, 900 and 100
+  set.seed(2)
+  pool <- data.frame(
+    GC.percent = rep(c(0.40, 0.50, 0.60), each = 2000),
+    row.names = paste0("p", 1:6000)
+  )
+  query <- data.frame(
+    GC.percent = rep(c(0.40, 0.50), times = c(900, 100)),
+    row.names = paste0("q", 1:1000)
+  )
+  out <- MatchRegionStats(
+    meta.feature = pool, query.feature = query, n = 1000, verbose = FALSE
+  )
+  expect_equal(length(out), 1000)
+  expect_false(any(duplicated(out)))
+  gc <- pool[out, "GC.percent"]
+  expect_gt(sum(gc == 0.40), 850)
+  expect_lt(sum(gc == 0.50), 150)
+  # equally close candidates are drawn at random, not from the start of the
+  # pool (the 0.40 candidates are rows 1-2000)
+  idx <- as.integer(sub("p", "", out[gc == 0.40]))
+  expect_gt(max(idx), 1500)
+  expect_lt(min(idx), 500)
+})
+
+test_that("MatchRegionStats breaks ties between distinct query values", {
+  # candidates at 0.45 are equally close to both queries; giving them all to
+  # the first would leave the 0.50 query unmatched
+  pool <- data.frame(
+    GC.percent = rep(c(0.38, 0.45), each = 100),
+    row.names = paste0("p", 1:200)
+  )
+  query <- data.frame(
+    GC.percent = c(0.40, 0.50), row.names = c("q1", "q2")
+  )
+  out <- MatchRegionStats(
+    meta.feature = pool, query.feature = query, n = 50, verbose = FALSE
+  )
+  gc <- pool[out, "GC.percent"]
+  expect_equal(sum(gc == 0.38), 25)
+  expect_equal(sum(gc == 0.45), 25)
+})
+
+test_that("MatchRegionStats matches several features at once", {
+  # several features use full distances rather than the single-feature sort
+  set.seed(4)
+  pool <- data.frame(
+    GC.percent = runif(3000, 0.3, 0.7),
+    count = rexp(3000, 1 / 50),
+    row.names = paste0("p", 1:3000)
+  )
+  query <- data.frame(
+    GC.percent = runif(100, 0.55, 0.65),
+    count = runif(100, 80, 120),
+    row.names = paste0("q", 1:100)
+  )
+  out <- MatchRegionStats(
+    meta.feature = pool, query.feature = query,
+    features.match = c("GC.percent", "count"), n = 200, verbose = FALSE
+  )
+  expect_equal(length(out), 200)
+  expect_false(any(duplicated(out)))
+  for (f in c("GC.percent", "count")) {
+    expect_lt(
+      abs(mean(pool[out, f]) - mean(query[[f]])),
+      0.1 * abs(mean(pool[[f]]) - mean(query[[f]]))
+    )
+  }
+})
+
+test_that("MatchRegionStats is reproducible and leaves the RNG unchanged", {
+  set.seed(3)
+  pool <- data.frame(
+    GC.percent = round(runif(3000, 0.3, 0.7), 2),
+    row.names = paste0("p", 1:3000)
+  )
+  query <- data.frame(
+    GC.percent = round(runif(200, 0.45, 0.6), 2),
+    row.names = paste0("q", 1:200)
+  )
+  set.seed(10)
+  expected.next <- runif(1)
+  set.seed(10)
+  a <- MatchRegionStats(pool, query, n = 300, verbose = FALSE)
+  expect_equal(runif(1), expected.next)
+  b <- MatchRegionStats(pool, query, n = 300, verbose = FALSE)
+  d <- MatchRegionStats(pool, query, n = 300, random.seed = 99, verbose = FALSE)
+  expect_identical(a, b)
+  expect_false(identical(a, d))
+})
+
+# ExtractCell / IsMatrixEmpty / isRemote --------------------------------------
 
 test_that("ExtractCell works", {
   expect_equal(
@@ -552,15 +647,6 @@ test_that("ExtractCell returns positions when requested", {
   )
   expect_named(out, c("cell", "start", "end"))
   expect_equal(out$cell, c("BC1", "BC2"))
-})
-
-test_that("ExtractField extracts and joins fields", {
-  expect_equal(ExtractField("a_b_c", field = 2), "b")
-  expect_equal(ExtractField("a_b_c_d", field = "1,3"), "a_c")
-})
-
-test_that("ExtractField handles non-default delimiter", {
-  expect_equal(ExtractField("a;b;c", field = 2, delim = ";"), "b")
 })
 
 test_that("isRemote detects HTTP/FTP paths", {
@@ -658,8 +744,8 @@ test_that("tabix readers apply the Fragment2 seqlevels mapping", {
 
   cut.region <- GRanges("chr1", IRanges(start = 10000, end = 20000))
   expect_equal(
-    Signac:::CutMatrix(object = objs$renamed, region = cut.region, verbose = FALSE),
-    Signac:::CutMatrix(object = objs$original, region = cut.region, verbose = FALSE)
+    Signac:::CutMatrix(object = objs$renamed, region = cut.region),
+    Signac:::CutMatrix(object = objs$original, region = cut.region)
   )
 
   sites <- GRanges(
@@ -833,7 +919,7 @@ test_that("all-zero sparse matrices are numeric, not logical pattern matrices", 
   # cut matrix for a region with no fragments
   cm <- Signac:::SingleFileCutMatrix(
     cellmap = c(cell1 = "cell1"), seqmap = NULL,
-    region = GRanges("chr1:1-100"), tabix.file = tbx, verbose = FALSE
+    region = GRanges("chr1:1-100"), tabix.file = tbx
   )
   expect_s4_class(cm, "dgCMatrix")
   expect_equal(dim(x = cm), c(1, 100))
@@ -861,7 +947,7 @@ test_that("cut matrices count an end insertion on the first base of the region",
     region <- GRanges("chr1", IRanges(start = 4000, end = 4200), strand = s)
     cm <- Signac:::SingleFileCutMatrix(
       cellmap = c(cell1 = "cell1"), seqmap = NULL,
-      region = region, tabix.file = tbx, verbose = FALSE
+      region = region, tabix.file = tbx
     )
     # base 4000 (column 1), plus bases 4101 and 4151 from the second fragment
     expect_equal(which(x = as.vector(x = cm[1, ]) > 0), c(1, 102, 152))
@@ -877,4 +963,643 @@ test_that("cut matrices count an end insertion on the first base of the region",
   )
   expect_equal(sort(x = reads$ident), c(1, 1, 2))
   unlink(x = c(tsv, gz, paste0(gz, ".tbi")))
+})
+
+# Split layers -----------------------------------------------------------------
+
+test_that("GetLayerData combines split layers like JoinLayers", {
+  objs <- SplitLayerObjects()
+  split.assay <- objs$split[["peaks"]]
+  joined.assay <- objs$joined[["peaks"]]
+  for (layer in c("counts", "data")) {
+    expect_identical(
+      object = Signac:::GetLayerData(object = split.assay, layer = layer),
+      expected = LayerData(object = joined.assay, layer = layer)
+    )
+  }
+  # the cells within each split layer are not in the order of the assay
+  interleaved <- SplitAssayInterleaved(assay = joined.assay)
+  expect_identical(
+    object = Signac:::GetLayerData(object = interleaved, layer = "counts"),
+    expected = LayerData(object = joined.assay, layer = "counts")
+  )
+  # requested features and cells are returned in the requested order
+  feat <- rev(x = rownames(x = joined.assay)[c(2, 5, 9)])
+  cells <- rev(x = colnames(x = joined.assay)[c(1, 60, 99)])
+  expect_identical(
+    object = Signac:::GetLayerData(
+      object = interleaved, layer = "counts", features = feat, cells = cells
+    ),
+    expected = LayerData(object = joined.assay, layer = "counts")[feat, cells]
+  )
+  # an exact split layer name returns only that layer
+  expect_identical(
+    object = Signac:::GetLayerData(object = split.assay, layer = "counts.2"),
+    expected = LayerData(object = split.assay, layer = "counts.2")
+  )
+  # the default layers are combined
+  expect_identical(
+    object = Signac:::GetLayerData(object = split.assay),
+    expected = LayerData(object = joined.assay, layer = "counts")
+  )
+  expect_error(
+    object = Signac:::GetLayerData(object = split.assay, layer = "nothing"),
+    regexp = "Requested layer not found"
+  )
+  expect_error(
+    object = Signac:::GetLayerData(
+      object = split.assay, layer = "counts", cells = "not_a_cell"
+    ),
+    regexp = "requested cells are not present"
+  )
+})
+
+test_that("GetLayerData fills features missing from a split layer", {
+  counts <- LayerData(object = atac_small[["peaks"]], layer = "counts")
+  a1 <- CreateAssay5Object(counts = counts[1:30, 1:40])
+  a2 <- CreateAssay5Object(counts = counts[11:40, 41:100])
+  merged <- suppressWarnings(merge(x = a1, y = a2))
+  expect_true(length(x = Layers(object = merged)) > 1)
+  expected <- LayerData(
+    object = JoinLayers(object = merged), layer = "counts"
+  )
+  combined <- Signac:::GetLayerData(object = merged, layer = "counts")
+  expect_setequal(
+    object = rownames(x = combined), expected = rownames(x = expected)
+  )
+  expect_equal(
+    object = as.matrix(x = combined[rownames(x = expected), ]),
+    expected = as.matrix(x = expected)
+  )
+  # features absent from the first layer are zero for its cells
+  expect_equal(
+    object = sum(combined[rownames(x = counts)[31:40], 1:40]), expected = 0
+  )
+})
+
+test_that("GetLayerData combines BPCells split layers", {
+  skip_if_not_installed("BPCells")
+  objs <- SplitLayerObjects()
+  assay <- objs$split[["peaks"]]
+  dirs <- c(tempfile(), tempfile())
+  withr::defer(unlink(x = dirs, recursive = TRUE))
+  for (i in 1:2) {
+    l <- paste0("counts.", i)
+    LayerData(object = assay, layer = l) <- suppressMessages(
+      BPCells::write_matrix_dir(
+        mat = as(LayerData(object = assay, layer = l), "dgCMatrix"),
+        dir = dirs[i]
+      )
+    )
+  }
+  combined <- Signac:::GetLayerData(object = assay, layer = "counts")
+  expect_s4_class(object = combined, class = "IterableMatrix")
+  expect_equal(
+    object = as(object = combined, Class = "dgCMatrix"),
+    expected = LayerData(object = objs$joined[["peaks"]], layer = "counts")
+  )
+  # functions that read the layer also accept BPCells split layers
+  objs$split[["peaks"]] <- assay
+  expect_identical(
+    object = AccessiblePeaks(
+      object = objs$split, idents = "g1", min.cells = 3
+    ),
+    expected = AccessiblePeaks(
+      object = objs$joined, idents = "g1", min.cells = 3
+    )
+  )
+})
+
+test_that("GetLayerData pads BPCells split layers lazily", {
+  skip_if_not_installed("BPCells")
+  counts <- LayerData(object = atac_small[["peaks"]], layer = "counts")
+  dirs <- c(tempfile(), tempfile())
+  withr::defer(unlink(x = dirs, recursive = TRUE))
+  # the layers hold different features
+  bp1 <- suppressMessages(
+    BPCells::write_matrix_dir(mat = counts[1:30, 1:40], dir = dirs[1])
+  )
+  bp2 <- suppressMessages(
+    BPCells::write_matrix_dir(mat = counts[11:40, 41:100], dir = dirs[2])
+  )
+  merged <- suppressWarnings(merge(
+    x = CreateAssay5Object(counts = bp1), y = CreateAssay5Object(counts = bp2)
+  ))
+  expected <- LayerData(
+    object = suppressWarnings(JoinLayers(object = merged)), layer = "counts"
+  )
+  combined <- Signac:::GetLayerData(object = merged, layer = "counts")
+  # padding with zeros keeps the matrix on disk
+  expect_s4_class(object = combined, class = "IterableMatrix")
+  expect_equal(
+    object = as(object = combined, Class = "dgCMatrix"),
+    expected = as(object = expected, Class = "dgCMatrix")[
+      rownames(x = combined), colnames(x = combined)
+    ]
+  )
+  expect_equal(
+    object = sum(as(object = combined, Class = "dgCMatrix")[
+      rownames(x = counts)[31:40], 1:40
+    ]),
+    expected = 0
+  )
+  # requested features and cells, in the requested order
+  feat <- rownames(x = counts)[c(35, 2, 20)]
+  cells <- colnames(x = counts)[c(90, 3, 41)]
+  expect_equal(
+    object = as(object = Signac:::GetLayerData(
+      object = merged, layer = "counts", features = feat, cells = cells
+    ), Class = "dgCMatrix"),
+    expected = as(object = expected, Class = "dgCMatrix")[feat, cells]
+  )
+  # requested cells from one layer only
+  expect_equal(
+    object = as(object = Signac:::GetLayerData(
+      object = merged, layer = "counts", cells = colnames(x = counts)[1:5]
+    ), Class = "dgCMatrix"),
+    expected = as(object = counts[1:30, 1:5], Class = "dgCMatrix")
+  )
+  # a BPCells layer and an in-memory layer give a dgCMatrix
+  mixed <- suppressWarnings(merge(
+    x = CreateAssay5Object(counts = bp1),
+    y = CreateAssay5Object(counts = counts[11:40, 41:100])
+  ))
+  combined <- Signac:::GetLayerData(object = mixed, layer = "counts")
+  expect_s4_class(object = combined, class = "dgCMatrix")
+  expect_equal(
+    object = combined,
+    expected = as(object = expected, Class = "dgCMatrix")[
+      rownames(x = combined), colnames(x = combined)
+    ]
+  )
+})
+
+test_that("AccessiblePeaks gives the same result for split layers", {
+  objs <- SplitLayerObjects()
+  expect_identical(
+    object = AccessiblePeaks(object = objs$split),
+    expected = AccessiblePeaks(object = objs$joined)
+  )
+  expect_identical(
+    object = AccessiblePeaks(object = objs$split, layer = "counts"),
+    expected = AccessiblePeaks(object = objs$joined, layer = "counts")
+  )
+  expect_identical(
+    object = AccessiblePeaks(
+      object = objs$split, idents = "g1", min.cells = 3
+    ),
+    expected = AccessiblePeaks(
+      object = objs$joined, idents = "g1", min.cells = 3
+    )
+  )
+  # cells that are all in the second layer
+  cells <- colnames(x = objs$joined)[51:100]
+  expect_identical(
+    object = AccessiblePeaks(object = objs$split, cells = cells),
+    expected = AccessiblePeaks(object = objs$joined, cells = cells)
+  )
+})
+
+test_that("AccessiblePeaks and AverageCountMatrix sum over split layers", {
+  counts <- LayerData(object = atac_small[["peaks"]], layer = "counts")
+  merged <- suppressWarnings(merge(
+    x = CreateSeuratObject(counts = CreateAssay5Object(
+      counts = counts[1:60, 1:40]
+    )),
+    y = CreateSeuratObject(counts = CreateAssay5Object(
+      counts = counts[21:100, 41:100]
+    ))
+  ))
+  n.open <- c(
+    rowSums(x = counts[1:20, 1:40] > 0),
+    rowSums(x = counts[21:60, ] > 0),
+    rowSums(x = counts[61:100, 41:100] > 0)
+  )
+  expect_setequal(
+    object = AccessiblePeaks(object = merged, min.cells = 5),
+    expected = names(x = which(x = n.open >= 5))
+  )
+  # features absent from a layer count as zero in that layer
+  expected <- as.matrix(x = LayerData(
+    object = suppressWarnings(JoinLayers(object = merged[["RNA"]])),
+    layer = "counts"
+  ))
+  grp <- rep(x = c("a", "b"), each = 50)
+  merged$grp <- grp
+  expect_equal(
+    object = Signac:::AverageCountMatrix(
+      object = merged, group.by = "grp", layer = "counts"
+    ),
+    expected = cbind(
+      a = rowMeans(x = expected[, grp == "a"]),
+      b = rowMeans(x = expected[, grp == "b"])
+    )[rownames(x = merged), ]
+  )
+  expect_error(
+    object = AccessiblePeaks(
+      object = merged, cells = c(colnames(x = counts)[1], "notacell")
+    ),
+    regexp = "1 requested cells are not present"
+  )
+})
+
+test_that("SortIdents gives the same result for split layers", {
+  objs <- SplitLayerObjects()
+  for (layer in c("data", "counts")) {
+    expect_identical(
+      object = levels(x = Idents(object = SortIdents(
+        object = objs$split, layer = layer, verbose = FALSE
+      ))),
+      expected = levels(x = Idents(object = SortIdents(
+        object = objs$joined, layer = layer, verbose = FALSE
+      )))
+    )
+  }
+  expect_equal(
+    object = Signac:::AverageCountMatrix(object = objs$split, layer = "data"),
+    expected = Signac:::AverageCountMatrix(object = objs$joined, layer = "data")
+  )
+})
+
+# Empty selections and NA group labels -----------------------------------------
+
+test_that("GetLayerData returns an empty matrix for split layers", {
+  objs <- SplitLayerObjects()
+  split.assay <- objs$split[["peaks"]]
+  joined.assay <- objs$joined[["peaks"]]
+  # no cells
+  expected <- Signac:::GetLayerData(
+    object = joined.assay, layer = "counts", cells = character(0)
+  )
+  combined <- Signac:::GetLayerData(
+    object = split.assay, layer = "counts", cells = character(0)
+  )
+  expect_equal(object = dim(x = combined), expected = c(100L, 0L))
+  expect_identical(object = class(x = combined), expected = class(x = expected))
+  expect_identical(object = rownames(x = combined), rownames(x = expected))
+  # no features
+  expected <- Signac:::GetLayerData(
+    object = joined.assay, layer = "counts", features = "not_a_feature"
+  )
+  combined <- Signac:::GetLayerData(
+    object = split.assay, layer = "counts", features = "not_a_feature"
+  )
+  expect_equal(object = dim(x = combined), expected = c(0L, 100L))
+  expect_identical(object = class(x = combined), expected = class(x = expected))
+  expect_identical(object = colnames(x = combined), colnames(x = expected))
+  # no features, cells from both layers in a new order
+  cells <- rev(x = colnames(x = joined.assay))[1:60]
+  combined <- Signac:::GetLayerData(
+    object = split.assay, layer = "counts", features = character(0),
+    cells = cells
+  )
+  expect_equal(object = dim(x = combined), expected = c(0L, 60L))
+  expect_identical(object = colnames(x = combined), expected = cells)
+})
+
+test_that("GetLayerData with no cells keeps features of every split layer", {
+  counts <- LayerData(object = atac_small[["peaks"]], layer = "counts")
+  split.assay <- SeuratObject::CreateAssay5Object(
+    counts = list(c1 = counts[1:60, 1:50], c2 = counts[41:100, 51:100])
+  )
+  joined.assay <- SeuratObject::JoinLayers(object = split.assay)
+  for (features in list(NULL, rownames(x = counts)[c(95, 90, 5)])) {
+    expected <- Signac:::GetLayerData(
+      object = joined.assay, layer = "counts", features = features,
+      cells = character(0)
+    )
+    combined <- Signac:::GetLayerData(
+      object = split.assay, layer = "counts", features = features,
+      cells = character(0)
+    )
+    expect_equal(object = dim(x = combined), expected = dim(x = expected))
+    expect_identical(object = rownames(x = combined), rownames(x = expected))
+    expect_s4_class(object = combined, class = "dgCMatrix")
+  }
+})
+
+test_that("SumOverLayers and AccessiblePeaks handle no cells", {
+  objs <- SplitLayerObjects()
+  for (obj in objs) {
+    total <- Signac:::SumOverLayers(
+      object = obj[["peaks"]],
+      layer = "counts",
+      cells = character(0),
+      FUN = function(mat, cells) Matrix::rowSums(x = mat > 0)
+    )
+    expect_equal(object = dim(x = total), expected = c(100L, 1L))
+    expect_true(object = all(total == 0))
+    expect_identical(
+      object = AccessiblePeaks(object = obj, cells = character(0)),
+      expected = character(0)
+    )
+  }
+})
+
+test_that("AverageCountMatrix drops cells with an NA group", {
+  obj <- atac_small
+  obj$grp <- rep(x = c("a", "b", NA), length.out = ncol(x = obj))
+  expect_warning(
+    object = res <- Signac:::AverageCountMatrix(object = obj, group.by = "grp"),
+    regexp = "Removing 33 cells with an NA group label"
+  )
+  counts <- LayerData(object = obj[["peaks"]], layer = "counts")
+  grp <- obj$grp
+  expect_equal(
+    object = unname(obj = res),
+    expected = unname(obj = cbind(
+      Matrix::rowMeans(x = counts[, which(x = grp == "a")]),
+      Matrix::rowMeans(x = counts[, which(x = grp == "b")])
+    ))
+  )
+  expect_identical(object = colnames(x = res), expected = c("a", "b"))
+  expect_identical(object = rownames(x = res), expected = rownames(x = obj))
+  # NA identities
+  Idents(object = obj) <- "grp"
+  expect_warning(
+    object = m <- Signac:::BinaryIdentMatrix(object = obj),
+    regexp = "NA group label"
+  )
+  expect_equal(object = ncol(x = m), expected = sum(!is.na(x = grp)))
+  # no labelled cells
+  obj$none <- NA_character_
+  expect_error(
+    object = suppressWarnings(
+      Signac:::BinaryIdentMatrix(object = obj, group.by = "none")
+    ),
+    regexp = "No cells with a group label"
+  )
+})
+
+test_that("SortIdents ignores cells with an NA group", {
+  obj <- atac_small
+  obj$grp <- rep(x = c("a", "b", "c", NA), length.out = ncol(x = obj))
+  obj <- suppressWarnings(
+    SortIdents(object = obj, label = "grp", verbose = FALSE)
+  )
+  expect_setequal(object = levels(x = obj$grp), expected = c("a", "b", "c"))
+  expect_equal(object = sum(is.na(x = obj$grp)), expected = 25)
+  # only two labelled groups
+  obj$grp2 <- rep(x = c("a", "b", NA), length.out = ncol(x = obj))
+  expect_error(
+    object = SortIdents(object = obj, label = "grp2", verbose = FALSE),
+    regexp = "at least three different groups"
+  )
+})
+
+test_that("MatchRegionStats errors clearly on collinear features", {
+  metafeatures <- atac_small[["peaks"]][[]]
+  metafeatures$GC2 <- metafeatures$GC.percent * 2
+  expect_error(
+    object = MatchRegionStats(
+      meta.feature = metafeatures[11:nrow(x = metafeatures), ],
+      query.feature = metafeatures[1:10, ],
+      features.match = c("GC.percent", "GC2"),
+      n = 10,
+      verbose = FALSE
+    ),
+    regexp = "linear combination of the others"
+  )
+  # a feature given twice is used once
+  expect_identical(
+    object = MatchRegionStats(
+      meta.feature = metafeatures[11:nrow(x = metafeatures), ],
+      query.feature = metafeatures[1:10, ],
+      features.match = c("GC.percent", "GC.percent"),
+      n = 10,
+      verbose = FALSE
+    ),
+    expected = MatchRegionStats(
+      meta.feature = metafeatures[11:nrow(x = metafeatures), ],
+      query.feature = metafeatures[1:10, ],
+      features.match = "GC.percent",
+      n = 10,
+      verbose = FALSE
+    )
+  )
+})
+
+test_that("AddChromatinModule drops missing and duplicated features", {
+  skip_if_not_installed("chromVAR")
+  skip_if_not_installed("BSgenome")
+  skip_if_not_installed("Biostrings")
+  set.seed(1)
+  genome.length <- max(end(x = granges(x = atac_small))) + 1000
+  genome <- Biostrings::DNAStringSet(x = c(
+    chr1 = paste(
+      sample(x = c("A", "C", "G", "T"), size = genome.length, replace = TRUE),
+      collapse = ""
+    )
+  ))
+  peaks <- rownames(x = atac_small)
+  features <- list(module.a = peaks[1:50], module.b = peaks[51:100])
+  messy <- list(
+    module.a = c(peaks[1:50], "not_a_peak"),
+    module.b = c(peaks[51:100], peaks[51:60])
+  )
+  set.seed(2)
+  expected <- AddChromatinModule(
+    object = atac_small, features = features, genome = genome,
+    verbose = FALSE
+  )
+  set.seed(2)
+  expect_warning(
+    object = obj <- AddChromatinModule(
+      object = atac_small, features = messy, genome = genome,
+      verbose = FALSE
+    ),
+    regexp = "removed from modules: module.a"
+  )
+  expect_equal(object = obj$module.a, expected = expected$module.a)
+  expect_equal(object = obj$module.b, expected = expected$module.b)
+  expect_error(
+    object = suppressWarnings(AddChromatinModule(
+      object = atac_small, features = list(module.c = "not_a_peak"),
+      genome = genome, verbose = FALSE
+    )),
+    regexp = "No features found in the peaks assay for module\\(s\\): module.c"
+  )
+})
+
+# Sparse matrix utilities: sparse input, signs and single rows -----------------
+
+test_that("SubsetMatrix keeps sparse input sparse and keeps dimensions", {
+  mat <- sparseMatrix(
+    i = c(1, 1, 2, 3), j = c(1, 2, 2, 3), x = c(1, 2, 20, 3),
+    dimnames = list(c("a", "b", "c"), c("A", "B", "C"))
+  )
+  out <- SubsetMatrix(mat = mat, min.rows = 2, min.cols = 1)
+  expect_s4_class(out, "dgCMatrix")
+  expect_equal(dim(x = out), c(1, 3))
+  expect_equal(rownames(x = out), "a")
+  out <- SubsetMatrix(mat = mat, max.row.val = NULL, max.col.val = 5)
+  expect_equal(colnames(x = out), c("A", "C"))
+  # a single row of a dense matrix is also returned as a matrix
+  out <- SubsetMatrix(mat = as.matrix(x = mat), min.rows = 2, min.cols = 1)
+  expect_true(is.matrix(x = out))
+  expect_equal(dim(x = out), c(1, 3))
+})
+
+test_that("SparseSpearmanCor handles negative values and explicit zeros", {
+  set.seed(1)
+  m <- matrix(data = rnorm(n = 200), nrow = 20, ncol = 10)
+  m[sample(x = 200, size = 80)] <- 0
+  res <- Signac:::SparseSpearmanCor(X = as(m, "CsparseMatrix"))
+  expect_equal(
+    unname(as.matrix(res)), unname(cor(m, method = "spearman")),
+    tolerance = 1e-6
+  )
+  # explicitly stored zeros are ranked with the other zeros
+  pos <- as(abs(m), "CsparseMatrix")
+  pos@x[1:5] <- 0
+  res <- Signac:::SparseSpearmanCor(X = pos, Y = as(m, "CsparseMatrix"))
+  expect_equal(
+    unname(as.matrix(res)),
+    unname(cor(as.matrix(pos), m, method = "spearman")),
+    tolerance = 1e-6
+  )
+  # pattern matrices
+  pat <- as(m != 0, "CsparseMatrix")
+  res <- Signac:::SparseSpearmanCor(X = pat)
+  expect_equal(
+    unname(as.matrix(res)),
+    unname(cor(as.matrix(pat) * 1, method = "spearman")),
+    tolerance = 1e-6
+  )
+})
+
+test_that("SparseRowVar returns a variance for sparse and dense input", {
+  set.seed(3)
+  m <- rsparsematrix(nrow = 30, ncol = 20, density = 0.2)
+  rownames(x = m) <- paste0("r", 1:30)
+  expected <- apply(X = as.matrix(x = m), MARGIN = 1, FUN = var)
+  expect_equal(Signac:::SparseRowVar(x = m), expected)
+  expect_equal(Signac:::SparseRowVar(x = as(m, "unpackedMatrix")), expected)
+})
+
+test_that("SubsetMatrix gives the same result for sparse and dense input", {
+  set.seed(4)
+  # negative values, so that the row and column maxima of the sparse matrix
+  # must count the implicit zeros
+  m <- rsparsematrix(nrow = 30, ncol = 20, density = 0.3)
+  m[1, ] <- -abs(x = m[1, ])
+  m[, 1] <- -abs(x = m[, 1])
+  m[2, 2] <- 5
+  dimnames(x = m) <- list(paste0("r", 1:30), paste0("c", 1:20))
+  out.sparse <- SubsetMatrix(
+    mat = m, min.rows = 1, min.cols = 1, max.row.val = 1, max.col.val = 1
+  )
+  out.dense <- SubsetMatrix(
+    mat = as.matrix(x = m), min.rows = 1, min.cols = 1,
+    max.row.val = 1, max.col.val = 1
+  )
+  expect_s4_class(out.sparse, "dgCMatrix")
+  expect_equal(as.matrix(x = out.sparse), out.dense)
+  expect_false("r2" %in% rownames(x = out.sparse))
+  expect_false("c2" %in% colnames(x = out.sparse))
+  # row 1 has only negative stored values, so its maximum is the implicit 0
+  # and it fails max.row.val = 0
+  out.sparse <- SubsetMatrix(
+    mat = m, min.rows = 0, min.cols = 0, max.row.val = 0, max.col.val = 0
+  )
+  out.dense <- SubsetMatrix(
+    mat = as.matrix(x = m), min.rows = 0, min.cols = 0,
+    max.row.val = 0, max.col.val = 0
+  )
+  expect_false("r1" %in% rownames(x = out.sparse))
+  expect_false("c1" %in% colnames(x = out.sparse))
+  expect_equal(dim(x = out.sparse), dim(x = out.dense))
+})
+
+test_that("SparseSpearmanCor gives a clear error for NA values", {
+  set.seed(5)
+  m <- rsparsematrix(nrow = 10, ncol = 3, density = 0.6)
+  m@x[1] <- NA
+  expect_error(
+    Signac:::SparseSpearmanCor(X = m),
+    regexp = "containing NA values"
+  )
+})
+
+# Gene annotations -------------------------------------------------------------
+
+test_that("GetTSSPositions accepts gene_type and biotypes = NULL", {
+  ann <- Annotation(object = atac_small)
+  expected <- GetTSSPositions(ranges = ann)
+  # gencode annotations name the biotype column gene_type
+  gencode <- ann
+  gencode$gene_type <- gencode$gene_biotype
+  gencode$gene_biotype <- NULL
+  expect_equal(GetTSSPositions(ranges = gencode), expected)
+  # without a biotype column, all genes can still be used
+  no.biotype <- ann
+  no.biotype$gene_biotype <- NULL
+  tss <- GetTSSPositions(ranges = no.biotype, biotypes = NULL)
+  expect_equal(length(x = tss), length(x = unique(x = ann$gene_id)))
+  expect_error(
+    GetTSSPositions(ranges = no.biotype),
+    regexp = "does not contain gene_biotype"
+  )
+})
+
+test_that("LookupGeneCoords does not span several chromosomes", {
+  obj <- atac_small
+  ann <- Annotation(object = obj)
+  gene <- ann$gene_name[1]
+  expected <- LookupGeneCoords(object = obj, gene = gene)
+  # a copy of the gene on a second chromosome, as for pseudoautosomal genes
+  copy <- ann[ann$gene_name %in% gene]
+  copy <- GRanges(
+    seqnames = "chr2", ranges = ranges(x = copy) + 1e6,
+    strand = strand(x = copy), mcols(x = copy)
+  )
+  seqlevels(x = ann) <- union(x = seqlevels(x = ann), y = "chr2")
+  suppressWarnings(Annotation(object = obj) <- c(ann, copy))
+  expect_warning(
+    gr <- LookupGeneCoords(object = obj, gene = gene),
+    regexp = "more than one chromosome"
+  )
+  expect_equal(gr, expected)
+})
+
+# Fragment objects without cell information ------------------------------------
+
+test_that("reads and cut matrices use all cells when fragment cells are NULL", {
+  fpath <- system.file("extdata", "fragments.tsv.gz", package = "Signac")
+  with.cells <- atac_small
+  Fragments(object = with.cells) <- NULL
+  Fragments(object = with.cells) <- CreateFragmentObject(
+    path = fpath, cells = colnames(x = atac_small), tolerance = 0.5,
+    verbose = FALSE
+  )
+  # a single fragment object without cell information holds every cell
+  frags <- Fragments(object = with.cells)[[1]]
+  slot(object = frags, name = "cells") <- NULL
+  no.cells <- atac_small
+  no.cells[["peaks"]] <- SetAssayData(
+    object = no.cells[["peaks"]], layer = "fragments", new.data = frags
+  )
+  expect_null(
+    GetFragmentData(object = Fragments(object = no.cells)[[1]], slot = "cells")
+  )
+  region <- GRanges("chr1", IRanges(start = 1, end = 2e6))
+  reads <- Signac:::MultiGetReadsInRegion(
+    object = with.cells, region = region, verbose = FALSE
+  )
+  expect_gt(nrow(x = reads), 0)
+  expect_equal(
+    Signac:::MultiGetReadsInRegion(
+      object = no.cells, region = region, verbose = FALSE
+    ),
+    reads
+  )
+  cut.region <- GRanges("chr1", IRanges(start = 10000, end = 20000))
+  cm <- Signac:::CutMatrix(
+    object = with.cells, region = cut.region
+  )
+  expect_gt(sum(cm), 0)
+  expect_equal(
+    Signac:::CutMatrix(object = no.cells, region = cut.region),
+    cm
+  )
 })

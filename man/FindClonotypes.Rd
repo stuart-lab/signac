@@ -19,7 +19,10 @@ FindClonotypes(
 
 \item{assay}{Name of assay to use}
 
-\item{features}{Features to include when constructing neighbor graph}
+\item{features}{Features to use for the neighbor graph and for the
+hierarchical clustering of clonotypes and features. The variable features
+of the assay are set to these features, in clustered order. If \code{NULL}, use
+all features in the assay.}
 
 \item{metric}{Distance metric to use}
 

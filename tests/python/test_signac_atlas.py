@@ -1,5 +1,7 @@
 """Offline unit tests for the Signac Atlas helper."""
 import io
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -18,18 +20,56 @@ class RpcFailure(grpc.RpcError):
         return self.status
 
 
+class RpcCallFailure(RpcFailure, grpc.Call):
+    """An RpcError that is also a grpc.Call, as raised by a real stub."""
+
+    def details(self):
+        return self.status.name
+
+    def initial_metadata(self):
+        return ()
+
+    def trailing_metadata(self):
+        return ()
+
+    def is_active(self):
+        return False
+
+    def time_remaining(self):
+        return None
+
+    def cancel(self):
+        return False
+
+    def add_callback(self, callback):
+        return False
+
+
+_backoff = atlas._Throttle.backoff
+
+
+def short_backoff(self, attempt, max_delay=60.0):
+    """_Throttle.backoff with a short maximum delay."""
+    return _backoff(self, attempt, max_delay=0.02)
+
+
 class DirectStub:
     """Fake gRPC stub answering ListDenseVariantScores with two pages."""
 
-    def __init__(self, scorer):
+    def __init__(self, scorer, fail_pages=0):
         self.scorer = scorer
         self.requests = []
+        # number of second-page requests that fail with UNAVAILABLE
+        self.fail_pages = fail_pages
 
     def ListDenseVariantScores(self, request, metadata=None):  # noqa: N802
         from alphagenome.data import genome
         from alphagenome.protos import atlas_service_pb2
         self.requests.append((request.interval.start, request.interval.end,
                               request.page_token, tuple(metadata or ())))
+        if request.page_token and self.fail_pages > 0:
+            self.fail_pages -= 1
+            raise RpcCallFailure(grpc.StatusCode.UNAVAILABLE)
         interval = genome.Interval.from_proto(request.interval)
         positions = list(range(interval.start + 1, interval.end + 1))
         if request.page_token == '':
@@ -54,9 +94,9 @@ class DirectStub:
 class DirectClient:
     """Fake AtlasClient exposing the private attributes the direct path uses."""
 
-    def __init__(self, scorer='AVI_SCORE_FEATURE_IMPORTANCE'):
+    def __init__(self, scorer='AVI_SCORE_FEATURE_IMPORTANCE', fail_pages=0):
         self.scorer = scorer
-        self._stub = DirectStub(scorer)
+        self._stub = DirectStub(scorer, fail_pages=fail_pages)
         self._metadata = [('x-goog-api-key', 'key')]
         self.metadata_calls = 0
 
@@ -96,6 +136,110 @@ class AtlasRegressions(unittest.TestCase):
         result = atlas.query_interval_chunked(
             client, 'chr1', 1001, 1002, 'OTHER', max_workers=1, max_retries=0)
         self.assertIsNone(result)
+
+    def test_direct_stub_path_retries_single_page(self):
+        # a throttled second page is retried without refetching the first
+        client = DirectClient(fail_pages=1)
+        with patch.object(atlas._Throttle, 'backoff'):
+            result = atlas.query_interval_chunked(
+                client, 'chr1', 1001, 1010, client.scorer,
+                max_workers=1, max_retries=2)
+        self.assertEqual([r[:3] for r in client._stub.requests],
+                         [(1000, 1010, ''), (1000, 1010, 'more'),
+                          (1000, 1010, 'more')])
+        self.assertEqual(result.n_obs, 10 * 3)
+
+    def test_missing_private_members_use_query_interval(self):
+        from alphagenome.atlas import atlas as atlas_module
+
+        class Client(DirectClient):
+            def __init__(self):
+                super().__init__()
+                self.interval_calls = 0
+
+            def query_interval(self, interval, requested_scorers, **kwargs):
+                self.interval_calls += 1
+                return {}
+
+        client = Client()
+        self.assertTrue(atlas._direct_path_available(client))
+        with patch.dict(atlas_module.__dict__):
+            del atlas_module.__dict__['_LIST_DENSE_VARIANT_SCORES_FIELD_MASKS']
+            self.assertFalse(atlas._direct_path_available(client))
+            result = atlas.query_interval_chunked(
+                client, 'chr1', 1001, 1040, client.scorer,
+                max_workers=1, max_retries=0)
+        self.assertIsNone(result)
+        self.assertEqual(client.interval_calls, 2)
+        self.assertEqual(client._stub.requests, [])
+
+    def test_backoff_does_not_overflow(self):
+        throttle = atlas._Throttle()
+        with patch.object(atlas.time, 'monotonic', return_value=0.0):
+            delay = throttle.backoff(5000, max_delay=1.0)
+        self.assertLessEqual(delay, 1.5)
+
+    def test_wait_follows_extended_pause(self):
+        # a pause extended by another worker while waiting is honoured
+        throttle = atlas._Throttle()
+        throttle._resume_at = time.monotonic() + 0.1
+
+        def extend():
+            time.sleep(0.05)
+            with throttle._lock:
+                throttle._resume_at = time.monotonic() + 0.3
+
+        thread = threading.Thread(target=extend)
+        thread.start()
+        throttle.wait()
+        thread.join()
+        self.assertGreaterEqual(time.monotonic(), throttle._resume_at)
+
+    def test_failed_chunk_stops_other_workers(self):
+        class Client:
+            def __init__(self):
+                self.calls = 0
+
+            def query_interval(self, interval, requested_scorers, **kwargs):
+                self.calls += 1
+                if interval.start == 1000:
+                    time.sleep(0.05)
+                    raise ValueError('bad request')
+                raise RpcFailure(grpc.StatusCode.UNAVAILABLE)
+
+        client = Client()
+        start = time.monotonic()
+        with patch.object(atlas._Throttle, 'backoff', short_backoff):
+            with self.assertRaises(ValueError):
+                atlas.query_interval_chunked(
+                    client, 'chr1', 1001, 1064, 'AVI',
+                    max_workers=2, max_retries=1000)
+        # without stopping, the second worker would retry 1000 times
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertLess(client.calls, 200)
+
+    def test_later_failed_chunk_stops_earlier_retrying_chunk(self):
+        # the second chunk fails while the first is still being throttled:
+        # the query stops early and reports the second chunk's error
+        class Client:
+            def __init__(self):
+                self.calls = 0
+
+            def query_interval(self, interval, requested_scorers, **kwargs):
+                self.calls += 1
+                if interval.start == 1032:
+                    raise ValueError('bad request')
+                raise RpcFailure(grpc.StatusCode.UNAVAILABLE)
+
+        client = Client()
+        start = time.monotonic()
+        with patch.object(atlas._Throttle, 'backoff', short_backoff):
+            with self.assertRaisesRegex(ValueError, 'bad request'):
+                atlas.query_interval_chunked(
+                    client, 'chr1', 1001, 1128, 'AVI',
+                    max_workers=2, max_retries=300)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertLess(client.calls, 50)
 
     def test_timeout_retry(self):
         calls = []

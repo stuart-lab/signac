@@ -3,7 +3,6 @@
 \name{FindTopFeatures}
 \alias{FindTopFeatures}
 \alias{FindTopFeatures.default}
-\alias{FindTopFeatures.Assay5}
 \alias{FindTopFeatures.StdAssay}
 \alias{FindTopFeatures.Seurat}
 \title{Find most frequently observed features}
@@ -11,16 +10,6 @@
 FindTopFeatures(object, ...)
 
 \method{FindTopFeatures}{default}(object, assay = NULL, min.cutoff = "q5", verbose = TRUE, ...)
-
-\method{FindTopFeatures}{Assay5}(
-  object,
-  assay = NULL,
-  layer = "counts",
-  min.cutoff = "q5",
-  key = "topfeatures",
-  verbose = TRUE,
-  ...
-)
 
 \method{FindTopFeatures}{StdAssay}(
   object,
@@ -80,7 +69,6 @@ changing the variable features for the assay, set \code{min.cutoff=NA}.
 }
 \examples{
 FindTopFeatures(object = atac_small[["peaks"]]["data"])
-FindTopFeatures(object = atac_small[["peaks"]])
 FindTopFeatures(object = atac_small[["peaks"]])
 FindTopFeatures(atac_small)
 }

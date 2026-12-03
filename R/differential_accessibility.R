@@ -1,6 +1,4 @@
-# dynamically exported, see zzz.R
 #' @method FoldChange ChromatinAssay5
-#' @importFrom SeuratObject LayerData
 #' @importFrom Matrix rowMeans
 #' @exportS3Method Seurat::FoldChange
 FoldChange.ChromatinAssay5 <- function(
@@ -14,12 +12,16 @@ FoldChange.ChromatinAssay5 <- function(
   base = 2,
   ...
 ) {
-  if (!requireNamespace(package = "Seurat", quietly = TRUE)) {
-    stop("Please install Seurat: install.packages('Seurat')")
-  }
+  # scale.data is centered and can be negative, so its log is undefined:
+  # report the difference in means instead, as Seurat does
+  scaled <- identical(x = slot, y = "scale.data")
   if (is.null(x = mean.fxn)) {
-    mean.fxn <- function(x) {
-      return(log(x = rowMeans(x = x) + 1 / 10000, base = base))
+    if (scaled) {
+      mean.fxn <- rowMeans
+    } else {
+      mean.fxn <- function(x) {
+        return(log(x = rowMeans(x = x) + 1 / 10000, base = base))
+      }
     }
   }
   # Omit the decimal value of e from the column name if base == exp(1)
@@ -28,8 +30,25 @@ FoldChange.ChromatinAssay5 <- function(
     yes = "",
     no = base
   )
-  fc.name <- fc.name %||% paste0("avg_log", base.text, "FC")
-  data <- LayerData(object = object, layer = slot)
+  if (scaled) {
+    fc.name <- fc.name %||% "avg_diff"
+  } else {
+    fc.name <- fc.name %||% paste0("avg_log", base.text, "FC")
+  }
+  # split layers are combined and matched by cell name, not index
+  if (is.numeric(x = cells.1)) {
+    cells.1 <- Cells(x = object)[cells.1]
+  }
+  if (is.numeric(x = cells.2)) {
+    cells.2 <- Cells(x = object)[cells.2]
+  }
+  data <- GetLayerData(
+    object = object,
+    layer = slot,
+    features = features,
+    # stored order, so the layer is not reordered after subsetting
+    cells = intersect(x = Cells(x = object), y = c(cells.1, cells.2))
+  )
   Seurat::FoldChange(
     object = data,
     cells.1 = cells.1,

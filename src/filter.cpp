@@ -35,7 +35,7 @@ int filterCells(
     signac::fail("Cannot open output file for writing: ", outfile);
   }
 
-  size_t line_counter {1};
+  size_t line_counter {0};
 
   // Hash Map storing the barcodes to keep
   std::unordered_set<std::string> index_hash(keep_cells.begin(), keep_cells.end());
@@ -51,7 +51,7 @@ int filterCells(
     signac::require_fields(reader, line_seq, 4, fields);
     cb_seq.assign(fields.ptr[3], fields.len[3]);
     if (index_hash.count(cb_seq) > 0) {
-      ofileHandler << line_seq;
+      signac::write_record(ofileHandler, line_seq);
       if (!ofileHandler) {
         signac::fail("Error writing to output file ", outfile);
       }
@@ -59,7 +59,7 @@ int filterCells(
 
     line_counter += 1;
     signac::report_progress(line_counter, verbose);
-    if (line_counter % 10000000 == 0) {
+    if (line_counter % 2000000 == 0) {
       Rcpp::checkUserInterrupt();
     }
   } while (reader.next(line_seq));

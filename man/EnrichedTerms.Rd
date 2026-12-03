@@ -26,7 +26,9 @@ be an ontology term, and the list elements a vector of feature names present
 in the assay.}
 
 \item{group.by}{Name of grouping variable to use. If \code{NULL}, use the active
-cell identities.}
+cell identities. Cells with a missing (\code{NA}) group are not tested as a
+group of their own, and are not included in the reference group of cells
+unless \code{ident.2} is supplied. At least two groups are required.}
 
 \item{assay}{Name of assay to use. If \code{NULL}, use the default assay.}
 
@@ -58,7 +60,11 @@ NULL, retain all terms.}
 
 \item{verbose}{Display messages.}
 
-\item{...}{Additional arguments passed to \code{\link[Seurat:FindMarkers]{Seurat::FindMarkers()}}}
+\item{...}{Additional arguments passed to \code{\link[Seurat:FindMarkers]{Seurat::FindMarkers()}}.
+\code{logfc.threshold} and \code{min.pct} default to 0 so that every tested feature
+is ranked for \code{\link[fgsea:fgsea]{fgsea::fgsea()}}. If \code{ident.2} is not supplied, each group is
+compared with the cells of all other (non-\code{NA}) groups. Features are ranked by p-value, so
+\code{test.use = "roc"} is not supported.}
 }
 \value{
 Returns a named list of dataframes. Each element of the list contains

@@ -13,17 +13,19 @@ CreateMotifObject(
 )
 }
 \arguments{
-\item{data}{A motif x region matrix}
+\item{data}{A feature (region) x motif matrix, with motif IDs as column
+names}
 
 \item{pwm}{A named list of position weight matrices or position frequency
 matrices matching the motif names in \code{data}.
 Can be of class PFMatrixList.}
 
 \item{motif.names}{A named list of motif names. List element names
-must match the names given in \code{pwm}. If NULL, use the names from the
+must match the names given in \code{pwm}, or the column names of \code{data} if \code{pwm}
+is not given. If NULL, use the names from the
 list of position weight or position frequency matrices. This can be used to
-set a alternative common name for the motif. If a PFMatrixList is passed to
-\code{pwm}, it will pull the motif name from the PFMatrixList.}
+set a alternative common name for the motif. If NULL and a PFMatrixList is
+passed to \code{pwm}, the motif names are taken from the PFMatrixList.}
 
 \item{positions}{A \code{\link[GenomicRanges:GRangesList]{GenomicRanges::GRangesList()}} object containing
 exact positions of each motif.}

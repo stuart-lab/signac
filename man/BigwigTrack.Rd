@@ -39,8 +39,8 @@ do not apply smoothing.}
 \item{bigwig.scale}{Scaling to apply to data from different bigwig files.
 Can be:
 \itemize{
-\item common: plot each bigwig on a common scale (default)
-\item separate: plot each bigwig on a separate scale ranging from zero to the
+\item "common": plot each bigwig on a common scale (default)
+\item "separate": plot each bigwig on a separate scale ranging from zero to the
 maximum value for that bigwig file within the plotted region
 }}
 
@@ -52,13 +52,17 @@ set the maximum value to 95\% of the maximum value in the data). This can
 help remove the effect of extreme values that may otherwise distort the
 scale.
 \item numeric: manually define a Y-axis limit
-}}
+}
+
+Values above \code{ymax} are clipped to \code{ymax}. For \code{type = "heatmap"}, \code{ymax}
+sets the top of the colour scale.}
 
 \item{max.downsample}{Maximum amount of downsampling to apply. Corresponds to
 the minimum number of positions to be kept when downsampling. The
 downsampling rate is adaptive to the window size, but this parameter will set
 the minimum possible number of positions to include so that plots do not
-become too sparse when the window size is small.}
+become too sparse when the window size is small. Downsampling is applied to
+each bigWig file separately.}
 
 \item{downsample.rate}{Fraction of positions to retain when downsampling.
 Retaining more positions can give a higher-resolution plot but can make the

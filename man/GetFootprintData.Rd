@@ -33,6 +33,9 @@ Returns a data.frame with the following columns:
 \item feature: Name of the footprinted motif
 \item class: observed or expected
 }
+
+Returns \code{NULL} if no footprint information is found for any of the
+features.
 }
 \description{
 Extract footprint data for a set of transcription factors or metafeatures.

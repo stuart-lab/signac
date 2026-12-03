@@ -56,7 +56,10 @@ set of genomic ranges to quantify}
 \item{assay}{Name of assay to use. If NULL, use the default assay}
 
 \item{group.by}{Grouping variable to use when aggregating data across cells.
-If NULL, use the active cell identities}
+If NULL, use the active cell identities. For a \link[=ChromatinAssay5-class]{ChromatinAssay5} or
+list of Fragment objects, a vector of groups named by cell (required for
+Fragment objects). If NULL for a \link[=ChromatinAssay5-class]{ChromatinAssay5}, all cells form a
+single group, "all"}
 
 \item{idents}{Cell identities to include. If NULL, include all identities}
 
