@@ -34,17 +34,57 @@ remotes::install_github("stuart-lab/signac", ref = "develop")
 remotes::install_github("stuart-lab/signac", ref = "v2")
 ```
 
+## External tools
+
+Some Signac functions call external command-line tools. These are not
+installed with the R package and need to be installed separately and made
+available on your `PATH`.
+
+### fragtk
+
+Signac v2 uses [fragtk](https://crates.io/crates/fragtk) to quantify
+fragment files. fragtk is used by default in
+`FeatureMatrix()` and `GeneActivity()` (set `fragtk = FALSE` to use the slower
+R implementation instead), and is required by `ATACqc()`. fragtk can be
+installed using [cargo](https://www.rust-lang.org/tools/install), the Rust
+package manager:
+
+```sh
+cargo install fragtk --locked
+```
+
+To check the installed version, run `fragtk --version`. To upgrade an existing
+installation, run `cargo install fragtk --locked --force`.
+
+cargo installs fragtk to `~/.cargo/bin`, which may not be on the `PATH` seen
+by R (for example, in RStudio launched from the macOS Dock). In that case, give
+the location of the executable using the `fragtk.path` argument in `ATACqc()`,
+or by setting `fragtk = "/path/to/fragtk"` in `FeatureMatrix()` and
+`GeneActivity()`.
+
+### MACS3
+
+The `CallPeaks()` function requires [MACS3](https://github.com/macs3-project/MACS).
+MACS3 can be installed using pip:
+
+```sh
+pip install macs3
+```
+
+If MACS3 is not on your `PATH`, the location of the executable can be given
+using the `macs3.path` argument in `CallPeaks()`.
+
 ## Old versions
 
-Older Signac releases can be installed from the CRAN archive using devtools:
+Older Signac releases can be installed from the CRAN archive using `remotes`:
 
 ```{r}
 if (!requireNamespace("remotes", quietly = TRUE)) {
   install.packages("remotes")
 }
 
-# replace "0.2.5" with the version that you want to install
-remotes::install_version(package = "Signac", version = package_version("0.2.5"))
+# replace "1.17.0" with the version that you want to install
+remotes::install_version(package = "Signac", version = package_version("1.17.0"))
 ```
 
 ## Docker
