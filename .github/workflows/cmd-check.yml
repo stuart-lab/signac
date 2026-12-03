@@ -48,6 +48,10 @@ jobs:
     runs-on: ${{ matrix.config.os }}
     name: ${{ matrix.config.os }} (${{ matrix.config.r }})
     container: ${{ matrix.config.cont }}
+    ## Bioconductor devel can break upstream (for example a dependency that
+    ## fails its own check and is not published), so a devel failure is
+    ## reported but does not fail the workflow
+    continue-on-error: ${{ matrix.config.r == 'devel' }}
     ## Environment variables unique to this job.
 
     strategy:
