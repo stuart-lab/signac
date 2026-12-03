@@ -1462,18 +1462,22 @@ RegionStats.Seurat <- function(
 #'    computes \eqn{TF \times (\log(IDF))}.
 #' 3. The log-TF method used by Andrew Hill.
 #'    This computes \eqn{\log(TF) \times \log(IDF)}.
-#' 4. The 10x Genomics method (no TF normalization). This computes
-#'    \eqn{IDF}.
+#' 4. The method used by 10x Genomics Cell Ranger ATAC. Counts are not
+#'    normalized by the total counts in each cell, and are multiplied by
+#'    \eqn{\log((N + 1) / (1 + n))}, where \eqn{N} is the number of cells
+#'    and \eqn{n} is the number of cells with a non-zero count for the
+#'    feature.
 #' @param scale.factor Which scale factor to use. Default is 10000. The scale
 #' factor is only used by methods 1 and 3 (where a log transformation is
 #' applied); it has no effect for methods 2 and 4.
 #' @param idf A precomputed IDF vector to use, with one value per feature (row)
-#' in the input matrix. This should be the raw inverse document frequency, i.e.
-#' the total number of cells divided by the total counts for each feature (0
-#' for features with no counts), as computed internally when `idf = NULL`. The
-#' same method-specific transformation is applied to a supplied IDF as to the
-#' internally computed one (for example \eqn{\log(1 + IDF)} for methods 2 and
-#' 3), so supplying the IDF computed from the input matrix reproduces the
+#' in the input matrix, as computed internally when `idf = NULL`. For methods
+#' 1-3 this is the raw inverse document frequency, i.e. the total number of
+#' cells divided by the total counts for each feature (0 for features with no
+#' counts). For method 4 it is \eqn{\log((N + 1) / (1 + n))} (see `method`).
+#' The same method-specific transformation is applied to a supplied IDF as to
+#' the internally computed one (for example \eqn{\log(1 + IDF)} for methods 2
+#' and 3), so supplying the IDF computed from the input matrix reproduces the
 #' result obtained with `idf = NULL`. If NULL, compute based on the input data
 #' matrix. For split layers (for example after `merge()`), the IDF is computed
 #' across all layers, matching the result after `JoinLayers()`. A supplied IDF
@@ -1545,6 +1549,13 @@ RunTFIDF.default <- function(
     if (verbose) {
       message("Using precomputed IDF vector")
     }
+  } else if (method == 4) {
+    # Cell Ranger ATAC: log((N + 1) / (1 + number of cells with the feature))
+    ncells <- rowSums(x = BinarizeCounts(object = object, verbose = FALSE))
+    if (any(ncells == 0)) {
+      warning("Some features contain 0 total counts")
+    }
+    idf <- log(ncol(x = object) + 1) - log(1 + ncells)
   } else {
     rsums <- rowSums(x = object)
     zero.count <- rsums == 0
@@ -1555,9 +1566,9 @@ RunTFIDF.default <- function(
     idf[!zero.count] <- ncol(x = object) / rsums[!zero.count]
   }
 
-  # idf now holds the raw IDF (number of cells / feature total counts),
-  # whether supplied or computed. Apply the method-specific transform in the
-  # same way in both cases.
+  # idf now holds the IDF, whether supplied or computed (for methods 1-3 the
+  # raw number of cells / feature total counts). Apply the method-specific
+  # transform in the same way in both cases.
   if (method == 2) {
     idf <- log(1 + idf)
   } else if (method == 3) {
@@ -1639,7 +1650,7 @@ RunTFIDF.StdAssay <- function(
     if (verbose) {
       message("Computing IDF across ", length(x = layer), " layers")
     }
-    idf <- SplitLayerIDF(object = object, layers = layer)
+    idf <- SplitLayerIDF(object = object, layers = layer, method = method)
   }
   for (i in seq_along(along.with = layer)) {
     l <- layer[i]
@@ -1714,10 +1725,12 @@ SaveLayerNames <- function(layer, pattern, save) {
   return(make.unique(names = paste0(save, suffix)))
 }
 
-# Raw IDF (number of cells / total counts per feature) over several split
-# layers, as computed on the joined layer. Returns a vector named by feature.
+# IDF over several split layers, as computed on the joined layer by
+# RunTFIDF: the number of cells / total counts per feature for methods 1-3, and
+# log((N + 1) / (1 + cells with the feature)) for method 4. Returns a vector
+# named by feature.
 #' @importFrom Matrix rowSums
-SplitLayerIDF <- function(object, layers) {
+SplitLayerIDF <- function(object, layers, method = 1) {
   features <- unique(x = unlist(x = lapply(
     X = layers,
     FUN = Features,
@@ -1728,13 +1741,20 @@ SplitLayerIDF <- function(object, layers) {
   )
   cells <- character(length = 0L)
   for (l in layers) {
-    rs <- rowSums(x = LayerData(object = object, layer = l, fast = NA))
+    mat <- LayerData(object = object, layer = l, fast = NA)
+    if (method == 4) {
+      mat <- BinarizeCounts(object = mat, verbose = FALSE)
+    }
+    rs <- rowSums(x = mat)
     totals[names(x = rs)] <- totals[names(x = rs)] + rs
     cells <- union(x = cells, y = Cells(x = object, layer = l))
   }
   zero.count <- totals == 0
   if (any(zero.count)) {
     warning("Some features contain 0 total counts")
+  }
+  if (method == 4) {
+    return(log(length(x = cells) + 1) - log(1 + totals))
   }
   idf <- length(x = cells) / totals
   idf[zero.count] <- 0

@@ -48,6 +48,11 @@ Jaccard <- function(x, y) {
 #' and centering of the input matrix to enable memory-efficient computation of
 #' the principal components.
 #' @param verbose Print messages
+#' @param materialize Write on-disk BPCells matrix to a new file before
+#' running SVD. Default is FALSE.
+#' @param materialize.dir Directory to write the matrix to. Default (NULL) is a
+#' temporary directory that is deleted after the SVD.
+#' @param overwrite Overwrite `materialize.dir` if it exists. Default is FALSE.
 #'
 #' @importFrom RSpectra svds
 #' @importFrom SeuratObject CreateDimReducObject
@@ -71,6 +76,9 @@ RunSVD.default <- function(
   scale.max = NULL,
   verbose = TRUE,
   tol = 1e-05,
+  materialize = FALSE,
+  materialize.dir = NULL,
+  overwrite = FALSE,
   ...
 ) {
   if (is.null(x = rownames(x = object))) {
@@ -87,6 +95,21 @@ RunSVD.default <- function(
       "Cannot compute components: the input matrix has ",
       nrow(x = object), " features and ", ncol(x = object), " cells. ",
       "At least two of each are required."
+    )
+  }
+
+  # write the on-disk matrix to one file before the SVD
+  on.disk <- inherits(x = object, what = "IterableMatrix")
+  if (isTRUE(x = materialize) && on.disk) {
+    mat.dir <- materialize.dir %||% tempfile(pattern = "runsvd_")
+    if (is.null(x = materialize.dir)) {
+      on.exit(expr = unlink(x = mat.dir, recursive = TRUE), add = TRUE)
+    }
+    if (verbose) {
+      message("Writing matrix to ", mat.dir)
+    }
+    object <- BPCells::write_matrix_dir(
+      mat = object, dir = mat.dir, compress = FALSE, overwrite = overwrite
     )
   }
 

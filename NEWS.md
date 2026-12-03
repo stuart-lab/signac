@@ -310,6 +310,7 @@ plotted region or on another chromosome, which previously stretched the x-axis.
 with a warning).
 * `subset()` on a `Fragment` object called without `cells` now keeps all cells
 instead of removing them.
+* `RunTFIDF(method = 4)` now matches 10x Genomics Cell Ranger ATAC.
 
 # Signac 1.17.1
 
