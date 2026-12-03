@@ -78,6 +78,8 @@ test_that("DensityScatter handles log axes and quantiles", {
 })
 
 test_that("get_density on a 200-point grid matches a fine grid", {
+  skip_if_not_installed("MASS")
+  skip_if_not_installed("fields")
   set.seed(1)
   x <- rnorm(n = 2000)
   y <- x + rnorm(n = 2000)

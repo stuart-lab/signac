@@ -943,6 +943,7 @@ test_that("Re-running a variable feature method makes it the current one", {
 test_that("RegionStats replaces existing columns when re-run", {
   skip_if_not_installed("Biostrings")
   skip_if_not_installed("Rsamtools")
+  skip_if_not_installed("BSgenome")
 
   genome_seqs <- Biostrings::DNAStringSet(c(
     chr1 = paste(rep("A", 100), collapse = ""),
