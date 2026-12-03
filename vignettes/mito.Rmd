@@ -137,7 +137,7 @@ crc <- AddMetaData(object = crc, metadata = mito.depth)
 VlnPlot(crc, 
         c("TSS_enrichment", "nCount_peaks", "Nucleosome_signal", "Mito_fraction", "mtDNA_depth"), 
         pt.size = 0.1, 
-        ncol = 5) + scale_y_log10()
+        ncol = 5) + scale_y_log10() # log scale for mtDNA_depth (last panel)
 ```
 
 ```{r}
@@ -635,7 +635,7 @@ tf1 <- AddMetaData(object = tf1, metadata = mito.depth)
 VlnPlot(tf1, 
         c("TSS_enrichment", "nCount_peaks", "Nucleosome_signal","Mito_fraction", "mtDNA_depth"), 
         pt.size = 0.1, 
-        ncol = 5) + scale_y_log10()
+        ncol = 5) + scale_y_log10() # log scale for mtDNA_depth (last panel)
 ```
 
 ```{r}

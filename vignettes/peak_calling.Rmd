@@ -80,7 +80,11 @@ knitr::kable(head(as.data.frame(peaks)))
 To call peaks for specific group(s) of cells, use the `idents` argument:
 
 ```{r message=FALSE, warning=FALSE, cache=TRUE}
-peaks <- CallPeaks(pbmc, group.by = "predicted.id", idents = "CD16+ Monocytes")
+mono_peaks <- CallPeaks(
+  object = pbmc,
+  group.by = "predicted.id",
+  idents = "CD16+ Monocytes"
+)
 ```
 
 By default, `CallPeaks()` will combine all peak calls into one `GRanges` object.

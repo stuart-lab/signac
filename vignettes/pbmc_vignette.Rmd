@@ -1041,8 +1041,7 @@ chrom_assay <- CreateChromatinAssay5(
 pbmc <- CreateSeuratObject(
   counts = chrom_assay,
   assay = "REMO",
-  meta.data = metadata,
-  min.cells = 20
+  meta.data = metadata
 )
 ```
 
@@ -1100,6 +1099,9 @@ scDbl <- scDblFinder(scDbl)
 
 pbmc$dbl.class <- scDbl$scDblFinder.class
 pbmc$dbl.score <- scDbl$scDblFinder.score
+
+# remove predicted doublets
+pbmc <- subset(pbmc, dbl.class == "singlet")
 ```
 
 </details>
@@ -1107,8 +1109,7 @@ pbmc$dbl.score <- scDbl$scDblFinder.score
 ```{r}
 pbmc <- subset(pbmc, total_fragments > 10000 &
   total_fragments < 60000 &
-  TSS_enrichment > 9 &
-  dbl.class == "singlet")
+  TSS_enrichment > 9)
 ```
 
 ```{r}

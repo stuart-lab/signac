@@ -86,7 +86,7 @@ rownames(mtx) <- peaks$Feature
 
 ```{r message=FALSE, warning=FALSE}
 gr <- strsplit(rownames(mtx), "_")
-gr <- GRanges(seqnames <- sapply(gr, `[[`, 1), ranges = IRanges(start = as.numeric(sapply(gr, `[[`, 2)), end = as.numeric(sapply(gr, `[[`, 3))))
+gr <- GRanges(seqnames = sapply(gr, `[[`, 1), ranges = IRanges(start = as.numeric(sapply(gr, `[[`, 2)), end = as.numeric(sapply(gr, `[[`, 3))))
 
 bone_assay <- CreateGRangesAssay(
   counts = mtx,
@@ -170,7 +170,7 @@ Next we can run a standard scATAC-seq analysis pipeline using Signac to perform
 dimension reduction, clustering, and cell type annotation.
 
 ```{r message=FALSE, warning=FALSE}
-bone <- FindTopFeatures(bone, min.cells = 10)
+bone <- FindTopFeatures(bone, min.cutoff = 10)
 bone <- RunTFIDF(bone)
 bone <- RunSVD(bone, n = 100)
 DepthCor(bone)

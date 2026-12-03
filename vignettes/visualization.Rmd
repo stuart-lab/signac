@@ -134,7 +134,7 @@ Links(pbmc, key = "demo") <- links
 link_plot <- LinkPlot(
   object = pbmc,
   region = roi,
-  key = "demo",
+  key = "demo"
 )
 link_plot
 ```
