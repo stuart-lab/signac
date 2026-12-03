@@ -38,7 +38,7 @@ obj[["peaks"]] <- as.GRangesAssay(obj[["peaks"]])
 
 ## How do I merge objects with Signac?
 
-See the [merge](merging.html) and [integration](integration.html) vignettes for
+See the [merge](merging.html) and [integration](integrate_atac.html) vignettes for
 information on combining multiple single-cell chromatin datasets.
 
 ## How can I create a fragment file for my dataset?
