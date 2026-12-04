@@ -98,18 +98,23 @@ remotes::install_github("cole-trapnell-lab/cicero-release", ref = "monocle3")
 library(cicero)
 ```
 
+We'll demonstrate running Cicero here using just one chromosome to save some
+time and memory, but the same workflow can be applied to find CCANs for the
+whole genome.
+
 ```{r message=FALSE, warning=FALSE}
+# use peaks on chromosome 1 to save time and memory
+# omit this step to run on the whole genome
+chr1.peaks <- rownames(bone)[as.character(seqnames(granges(bone))) == "chr1"]
+
 # convert to CellDataSet format and make the cicero object
-bone.cds <- as.cell_data_set(x = bone)
+bone.cds <- as.cell_data_set(x = bone[chr1.peaks, ])
 bone.cicero <- make_cicero_cds(
   cds = bone.cds, reduced_coordinates = reducedDims(bone.cds)$UMAP
 )
 ```
 
 ## Find Cicero connections
-
-We'll demonstrate running Cicero here using just one chromosome to save some time,
-but the same workflow can be applied to find CCANs for the whole genome.
 
 Here we demonstrate the most basic workflow for running Cicero. This workflow
 can be broken down into several steps, each with parameters that can be changed
@@ -124,8 +129,7 @@ library(BSgenome.Hsapiens.UCSC.hg19)
 # get the chromosome sizes
 genome <- seqlengths(BSgenome.Hsapiens.UCSC.hg19)
 
-# use chromosome 1 to save some time
-# omit this step to run on the whole genome
+# use chromosome 1 to match the peaks in the cicero object
 genome <- genome[1]
 
 # convert chromosome sizes to a dataframe
