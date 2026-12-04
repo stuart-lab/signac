@@ -7,24 +7,40 @@ output: html_document
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE, dev = "png")
 knitr::opts_knit$set(root.dir = "../../vignette_data/multiomic")
-options(bitmapType = "cairo", future.globals.maxSize = 1e9)
+options(bitmapType = "cairo", future.globals.maxSize = 4e9)
 mem.maxVSize(Inf)
 ```
 
-In this vignette, we'll demonstrate how to jointly analyze a single-cell dataset
+In this vignette, we'll demonstrate how to jointly analyze single-cell data
 measuring both DNA accessibility and gene expression in the same cells using
-Signac and Seurat. In this vignette we'll be using a publicly available 10x
-Genomic Multiome dataset for human PBMCs.
+Signac and Seurat. We'll show how to combine different samples into one object,
+and build a joint visualization of the two modalities.
+
+We'll use two publicly available human PBMC Multiome datasets provided by
+10x Genomics:
+
+* [PBMC granulocyte-sorted 10k](https://www.10xgenomics.com/datasets/pbmc-from-a-healthy-donor-granulocytes-removed-through-cell-sorting-10-k-1-standard-1-0-0)
+* [PBMC 10k, Chromium X](https://www.10xgenomics.com/datasets/10-k-human-pbm-cs-multiome-v-1-0-chromium-x-1-standard-2-0-0)
 
 <details>
   <summary>**View data download code**</summary>
 
+For each sample we need the filtered feature-barcode matrix (`.h5`), the ATAC
+fragment file and its index, and the ATAC peaks called by `cellranger-arc`.
 You can download the required data by running the following lines in a shell:
 
 ```{sh eval=FALSE}
+# PBMC granulocyte-sorted 10k
 wget https://cf.10xgenomics.com/samples/cell-arc/1.0.0/pbmc_granulocyte_sorted_10k/pbmc_granulocyte_sorted_10k_filtered_feature_bc_matrix.h5
 wget https://cf.10xgenomics.com/samples/cell-arc/1.0.0/pbmc_granulocyte_sorted_10k/pbmc_granulocyte_sorted_10k_atac_fragments.tsv.gz
 wget https://cf.10xgenomics.com/samples/cell-arc/1.0.0/pbmc_granulocyte_sorted_10k/pbmc_granulocyte_sorted_10k_atac_fragments.tsv.gz.tbi
+wget https://cf.10xgenomics.com/samples/cell-arc/1.0.0/pbmc_granulocyte_sorted_10k/pbmc_granulocyte_sorted_10k_atac_peaks.bed
+
+# PBMC 10k, Chromium X
+wget https://cf.10xgenomics.com/samples/cell-arc/2.0.0/10k_PBMC_Multiome_nextgem_Chromium_X/10k_PBMC_Multiome_nextgem_Chromium_X_filtered_feature_bc_matrix.h5
+wget https://cf.10xgenomics.com/samples/cell-arc/2.0.0/10k_PBMC_Multiome_nextgem_Chromium_X/10k_PBMC_Multiome_nextgem_Chromium_X_atac_fragments.tsv.gz
+wget https://cf.10xgenomics.com/samples/cell-arc/2.0.0/10k_PBMC_Multiome_nextgem_Chromium_X/10k_PBMC_Multiome_nextgem_Chromium_X_atac_fragments.tsv.gz.tbi
+wget https://cf.10xgenomics.com/samples/cell-arc/2.0.0/10k_PBMC_Multiome_nextgem_Chromium_X/10k_PBMC_Multiome_nextgem_Chromium_X_atac_peaks.bed
 ```
 
 </details>
@@ -34,16 +50,8 @@ if (!requireNamespace("BiocManager", quietly = TRUE)) {
   install.packages("BiocManager")
 }
 
-if (!requireNamespace("EnsDb.Hsapiens.v86", quietly = TRUE)) {
-  BiocManager::install("EnsDb.Hsapiens.v86")
-}
-
-if (!requireNamespace("BSgenome.Hsapiens.UCSC.hg38", quietly = TRUE)) {
-  BiocManager::install("BSgenome.Hsapiens.UCSC.hg38")
-}
-
-if (!requireNamespace("remotes", quietly = TRUE)) {
-  install.packages("remotes")
+if (!requireNamespace("AnnotationHub", quietly = TRUE)) {
+  BiocManager::install("AnnotationHub")
 }
 
 if (!requireNamespace("glmGamPoi", quietly = TRUE)) {
@@ -54,18 +62,47 @@ if (!requireNamespace("glmGamPoi", quietly = TRUE)) {
 ```{r message=FALSE, warning=FALSE}
 library(Signac)
 library(Seurat)
-library(EnsDb.Hsapiens.v86)
-library(BSgenome.Hsapiens.UCSC.hg38)
+library(GenomicRanges)
+library(GenomeInfoDb)
+library(ggplot2)
+library(patchwork)
 ```
 
-```{r message=FALSE, warning=FALSE}
-# load the RNA and ATAC data
-counts <- Read10X_h5("pbmc_granulocyte_sorted_10k_filtered_feature_bc_matrix.h5")
-fragpath <- "pbmc_granulocyte_sorted_10k_atac_fragments.tsv.gz"
+## Loading the data
+
+As we have multiple datasets in this example, we will first create a
+combined set of peaks to be used across all samples. This can be done
+by merging distinct peak sets, or by calling peaks on the combined data.
+Here we will merge the peak sets, but see the [merging vignette](merging.html)
+and the [peak calling vignette](peak_calling.html) for alternative workflows.
+Peaks that overlap but are not identical would be treated as different features
+if we merged these datasets without first creating a common peak set, so
+it is critical to perform this step.
+
+### Creating a common peak set
+
+```{r}
+# load peaks
+peaks_10k <- read.table("pbmc_granulocyte_sorted_10k_atac_peaks.bed", col.names = c("chr", "start", "end"))
+peaks_x <- read.table("10k_PBMC_Multiome_nextgem_Chromium_X_atac_peaks.bed", col.names = c("chr", "start", "end"))
+
+# combine the peaks from both samples
+combined_peaks <- reduce(x = c(
+  makeGRangesFromDataFrame(peaks_10k),
+  makeGRangesFromDataFrame(peaks_x)
+))
+
+# filter out peaks that are too small or too large
+peak.width <- width(x = combined_peaks)
+combined_peaks <- combined_peaks[peak.width > 20 & peak.width < 10000]
 ```
 
+### Gene annotations
+
+The data was aligned to the GRCh38 genome with Ensembl v98 gene
+annotations, so we'll load the matching annotations from AnnotationHub.
+
 ```{r message=FALSE, warning=FALSE}
-# get gene annotations for hg38
 library(AnnotationHub)
 ah <- AnnotationHub()
 
@@ -76,33 +113,81 @@ annotations <- GetGRangesFromEnsDb(ensdb = ensdb_v98)
 seqlevelsStyle(annotations) <- "UCSC"
 ```
 
-```{r}
-# create a Seurat object containing the RNA adata
-pbmc <- CreateSeuratObject(
-  counts = counts$`Gene Expression`,
-  assay = "RNA"
+### Creating a merged object
+
+For each sample, we read the RNA counts from the `.h5` file, create a
+`Fragment` object for the fragment file, and count the fragments in the common
+peak set using `FeatureMatrix()`. The `.h5` file also contains the
+`cellranger-arc` peak counts, but we don't use them because each sample has
+different peaks. We then create a Seurat object containing an RNA assay and an
+ATAC assay.
+
+```{r message=FALSE, warning=FALSE}
+# load RNA counts
+counts_10k <- Read10X_h5("pbmc_granulocyte_sorted_10k_filtered_feature_bc_matrix.h5", )
+counts_x <- Read10X_h5("10k_PBMC_Multiome_nextgem_Chromium_X_filtered_feature_bc_matrix.h5")
+
+# fragment file for this sample
+frags_10k <- CreateFragmentObject(
+  path = "pbmc_granulocyte_sorted_10k_atac_fragments.tsv.gz",
+  cells = colnames(x = counts_10k$`Gene Expression`)
+)
+frags_x <- CreateFragmentObject(
+  path = "10k_PBMC_Multiome_nextgem_Chromium_X_atac_fragments.tsv.gz",
+  cells = colnames(counts_x$`Gene Expression`)
 )
 
-# remove low-count peaks
-counts$Peaks <- counts$Peaks[rowSums(counts$Peaks) > 5, ]
+# count fragments in the common peak set
+atac.counts_10k <- FeatureMatrix(frags_10k, features = combined_peaks)
+atac.counts_x <- FeatureMatrix(frags_x, features = combined_peaks)
 
-# create ATAC assay and add it to the object
-pbmc[["ATAC"]] <- CreateGRangesAssay(
-  counts = counts$Peaks,
-  fragments = fragpath,
+# create the object
+pbmc_10k <- CreateSeuratObject(counts = counts_10k$`Gene Expression`, assay = "RNA")
+pbmc_10k[["ATAC"]] <- CreateGRangesAssay(
+  counts = atac.counts_10k,
+  fragments = frags_10k,
   annotation = annotations
 )
+pbmc_10k$sample <- "10k"
+
+pbmc_x <- CreateSeuratObject(counts = counts_x$`Gene Expression`, assay = "RNA")
+pbmc_x[["ATAC"]] <- CreateGRangesAssay(
+  counts = atac.counts_x,
+  fragments = frags_x,
+  annotation = annotations
+)
+pbmc_x$sample <- "chromium_x"
 ```
 
-```{r}
+### Merging the samples
+
+Every sample has the same features in each assay, so we can combine them
+using `merge()`. Cells from different 10x samples can have the same barcode, so
+we add the sample name to the start of each cell name using the `add.cell.ids`
+parameter.
+
+```{r message=FALSE, warning=FALSE}
+pbmc <- merge(pbmc_10k, pbmc_x, add.cell.ids = c("10k", "chromium_x"))
 pbmc
+```
+
+```{r include=FALSE}
+rm(pbmc_x, pbmc_10k)
+gc()
+```
+
+The counts for each sample are stored in a separate layer of each assay:
+
+```{r}
+Layers(pbmc[["RNA"]])
 ```
 
 ## Quality control
 
 We can compute per-cell quality control metrics using the DNA accessibility data
 and remove cells that are outliers for these metrics, as well as cells with
-low or unusually high counts for either the RNA or ATAC assay.
+low or unusually high counts for either the RNA or ATAC assay. `ATACqc()` reads
+the fragment file for each sample, so we can run it on the merged object.
 
 ```{r fig.width=18, message=FALSE, warning=FALSE}
 DefaultAssay(pbmc) <- "ATAC"
@@ -119,14 +204,23 @@ to quickly find suitable cutoff values for different QC metrics by setting
 DensityScatter(pbmc, x = "nCount_ATAC", y = "TSS_enrichment", log_x = TRUE, quantiles = TRUE)
 ```
 
-```{r}
+QC metrics can differ between samples, for example because the samples were
+sequenced to different depths, so it's important to check each metric in each
+sample before choosing cutoffs:
+
+```{r fig.width=12, message=FALSE, warning=FALSE}
 VlnPlot(
   object = pbmc,
   features = c("nCount_RNA", "nCount_ATAC", "TSS_enrichment", "Nucleosome_signal"),
+  group.by = "sample",
   ncol = 4,
-  pt.size = 0
+  pt.size = 0,
+  log = TRUE
 )
 ```
+
+Here the QC metric distriution is quite similar for both samples, so we will
+define a single threshold for both samples. 
 
 ```{r}
 # filter out low quality cells
@@ -136,42 +230,179 @@ pbmc <- subset(
     nCount_RNA < 25000 &
     nCount_ATAC > 1800 &
     nCount_RNA > 1000 &
-    TSS_enrichment > 8
+    TSS_enrichment > 10
 )
-pbmc
-```
-
-It can also be a good idea to filter peaks to remove very tiny or very large 
-peak regions:
-
-```{r}
-DefaultAssay(pbmc) <- "ATAC"
-peak_size <- width(granges(pbmc))
-
-pbmc[['ATAC']] <- subset(pbmc[['ATAC']], features = rownames(pbmc[['ATAC']])[peak_size > 50 & peak_size < 5000])
+table(pbmc$sample)
 ```
 
 ## Gene expression data processing
 
-We can normalize the gene expression data using SCTransform, and reduce the dimensionality
-using PCA.
+We can normalize the gene expression data using SCTransform, and reduce the
+dimensionality using PCA. Because the RNA counts for each sample are in a
+separate layer, SCTransform fits a separate model for each sample.
 
-```{r results='hide', message=FALSE, warning=FALSE}
+```{r message=FALSE, warning=FALSE}
 DefaultAssay(pbmc) <- "RNA"
+
 pbmc <- SCTransform(pbmc)
 pbmc <- RunPCA(pbmc)
 ```
 
 ## DNA accessibility data processing
 
-Here we process the DNA accessibility assay the same way we would process a 
+Here we process the DNA accessibility assay the same way we would process a
 scATAC-seq dataset, by performing latent semantic indexing (LSI).
 
 ```{r message=FALSE, warning=FALSE}
 DefaultAssay(pbmc) <- "ATAC"
+
 pbmc <- FindTopFeatures(pbmc, min.cutoff = 5)
 pbmc <- RunTFIDF(pbmc)
 pbmc <- RunSVD(pbmc)
+```
+
+## Checking for batch effects
+
+Before going further, we check whether there are differences between the
+samples that are caused by technical variation rather than biology (batch
+effects). We compute a UMAP for each modality and color the cells by sample.
+
+```{r message=FALSE, warning=FALSE}
+pbmc <- RunUMAP(
+  pbmc, reduction = "pca", dims = 1:50,
+  reduction.name = "umap.rna", reduction.key = "rnaUMAP_"
+)
+pbmc <- RunUMAP(
+  pbmc, reduction = "lsi", dims = 2:40,
+  reduction.name = "umap.atac", reduction.key = "atacUMAP_"
+)
+```
+
+```{r fig.width=12, fig.height=5}
+p1 <- DimPlot(pbmc, reduction = "umap.rna", group.by = "sample", shuffle = TRUE) +
+  ggtitle("RNA")
+p2 <- DimPlot(pbmc, reduction = "umap.atac", group.by = "sample", shuffle = TRUE) +
+  ggtitle("ATAC")
+p1 + p2 + plot_layout(guides = "collect")
+```
+
+Here we see that cells appear to group both according to their cell type and
+their dataset of origin. We can correct these batch effects in the low-dimensional
+space for each modality using data integration tools like 
+[Harmony](https://github.com/immunogenomics/harmony) or Seurat integration.
+
+Here we'll integrate the PCA and LSI embedding using Harmony, but click the
+section below to see the same steps run using Seurat integration instead.
+
+<details>
+
+<summary>**View example using Seurat integration**</summary>
+
+```{r message=FALSE, warning=FALSE}
+DefaultAssay(pbmc) <- "RNA"
+
+# split by batch
+obj.list <- SplitObject(pbmc, split.by = "sample")
+obj.list <- lapply(obj.list, NormalizeData)
+
+# find integration anchors using either assay
+anchors <- FindIntegrationAnchors(
+  object.list = obj.list, reduction = "rpca", assay = c("RNA", "RNA")
+)
+
+# integrate embeddings for both low-dimensional spaces using
+# the same integration anchors
+integrated <- IntegrateEmbeddings(
+  anchorset = anchors,
+  reference = pbmc,
+  reductions = pbmc[['pca']],
+  new.reduction.name = "integrated_pca"
+)
+
+# add the integrated pca
+pbmc[['integrated_pca']] <- integrated[['integrated_pca']]
+
+integrated <- IntegrateEmbeddings(
+  anchorset = anchors,
+  reference = pbmc,
+  reductions = pbmc[['lsi']],
+  new.reduction.name = "integrated_lsi"
+)
+
+# add the integrated lsi
+pbmc[['integrated_lsi']] <- integrated[['integrated_lsi']]
+
+rm(obj.list, integrated, anchors)
+```
+
+```{r}
+# compute umap from each integrated embedding
+pbmc <- RunUMAP(
+  pbmc, reduction = "integrated_pca", dims = 1:50,
+  reduction.name = "integrated_rna", reduction.key = "rnaUMAP_",
+  verbose = FALSE
+)
+pbmc <- RunUMAP(
+  pbmc, reduction = "integrated_lsi", dims = 1:39,
+  reduction.name = "integrated_atac", reduction.key = "atacUMAP_",
+  verbose = FALSE
+)
+
+p3 <- DimPlot(pbmc, reduction = "integrated_rna", group.by = "sample", shuffle = TRUE) +
+  ggtitle("RNA")
+
+p4 <- DimPlot(pbmc, reduction = "integrated_atac", group.by = "sample", shuffle = TRUE) +
+  ggtitle("ATAC")
+
+p3 + p4 + plot_layout(guides = "collect")
+```
+
+</details>
+
+
+```{r message=FALSE, warning=FALSE}
+library(harmony)
+
+# integrate RNA PCA embeddings
+pbmc <- RunHarmony(
+  object = pbmc,
+  group.by.vars = "sample",
+  reduction.use = "pca",
+  dims.use = 1:50,
+  reduction.save = "harmony.pca"
+)
+
+# integrate ATAC LSI embeddings
+pbmc <- RunHarmony(
+  object = pbmc,
+  group.by.vars = "sample",
+  reduction.use = "lsi",
+  dims.use = 2:40,
+  reduction.save = "harmony.lsi",
+  project.dim = FALSE
+)
+```
+
+Now we can build a new UMAP representation for each modality using the
+harmony-corrected embeddings:
+
+```{r message=FALSE, warning=FALSE}
+pbmc <- RunUMAP(
+  pbmc, reduction = "harmony.pca", dims = 1:50,
+  reduction.name = "integrated_rna", reduction.key = "rnaUMAP_"
+)
+pbmc <- RunUMAP(
+  pbmc, reduction = "harmony.lsi", dims = 1:39,
+  reduction.name = "integrated_atac", reduction.key = "atacUMAP_"
+)
+```
+
+```{r}
+p3 <- DimPlot(pbmc, reduction = "integrated_rna", group.by = "sample", shuffle = TRUE) +
+  ggtitle("RNA")
+p4 <- DimPlot(pbmc, reduction = "integrated_atac", group.by = "sample", shuffle = TRUE) +
+  ggtitle("ATAC")
+p3 + p4 + plot_layout(guides = "collect")
 ```
 
 ## Annotating cell types
@@ -220,18 +451,24 @@ Idents(pbmc) <- "predicted.id"
 pbmc <- pbmc[, pbmc$prediction.score.max > 0.5]
 ```
 
+```{r include=FALSE}
+rm(reference, transfer_anchors)
+gc()
+```
+
 ## Joint UMAP visualization
 
-Using the weighted nearest neighbor methods in [Seurat v4](https://doi.org/10.1016/j.cell.2021.04.048),
-we can compute a joint neighbor graph that represent both the gene expression and 
-DNA accessibility measurements.
+Using the weighted nearest neighbor methods in [Seurat](https://doi.org/10.1016/j.cell.2021.04.048),
+we can compute a joint neighbor graph that represent both the gene expression and
+DNA accessibility measurements. Here we use the batch-corrected embeddings for
+each modality computed above.
 
 ```{r message=FALSE, warning=FALSE}
 # build a joint neighbor graph using both assays
 pbmc <- FindMultiModalNeighbors(
   object = pbmc,
-  reduction.list = list("pca", "lsi"),
-  dims.list = list(1:50, 2:40),
+  reduction.list = list("harmony.pca", "harmony.lsi"),
+  dims.list = list(1:50, 1:30),
   modality.weight.name = "RNA.weight",
   verbose = TRUE
 )
@@ -243,9 +480,22 @@ pbmc <- RunUMAP(
   assay = "RNA",
   verbose = TRUE
 )
-
-DimPlot(pbmc, label = TRUE, repel = TRUE, reduction = "umap") + NoLegend()
 ```
+
+```{r fig.width=12, fig.height=5}
+p1 <- DimPlot(pbmc, group.by = "sample", reduction = "umap", shuffle = TRUE) +
+  ggtitle("Sample")
+p2 <- DimPlot(pbmc, label = TRUE, repel = TRUE, reduction = "umap") + NoLegend()
+p1 + p2
+```
+
+When comparing groups of cells in data containing multiple samples, such as in
+a differential accessibility test, you can account for differences between
+samples by including the sample as a latent variable (for example,
+`latent.vars = "sample"` in `FindMarkers()`), or by using a pseudobulk method
+that compares summed counts for each sample. This is needed even if batch
+effects have been corrected, since batch correction changes the low-dimensional
+embeddings but not the counts in each assay.
 
 ## Linking peaks to genes
 
@@ -268,7 +518,9 @@ pbmc <- LinkPeaks(
 )
 ```
 
-We can visualize these links using the `CoveragePlot()` function:
+We can visualize these links using the `CoveragePlot()` function. The ATAC
+assay contains the fragment files for both samples, so the coverage tracks
+include cells from both samples:
 
 ```{r fig.height=10, message=FALSE, warning=FALSE}
 idents.plot <- c(
