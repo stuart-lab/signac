@@ -228,6 +228,48 @@ differential.activity <- FindMarkers(
 head(differential.activity)
 ```
 
+The same comparisons can be made between any groups of cells. As an example, we
+can identify the top TF markers for each cell type in the dataset and plot the
+results:
+
+```{r message=FALSE, warning=FALSE, fig.width=8, fig.height=8}
+library(dplyr)
+library(ggplot2)
+
+# keep major cell types
+ct <- table(mouse_brain$predicted.id)
+ct_keep <- names(ct[ct > 50])
+mouse_brain <- mouse_brain[, mouse_brain$predicted.id %in% ct_keep]
+
+# find top markers for each cell type
+markers <- FindAllMarkers(mouse_brain, mean.fxn = rowMeans, fc.name = "avg_diff", only.pos = TRUE)
+
+# top motif for each cell type, using each motif once
+top_motifs <- markers |>
+  filter(p_val_adj < 0.01, avg_diff > 0.2) |>
+  arrange(desc(avg_diff)) |>
+  distinct(gene, .keep_all = TRUE) |>
+  group_by(cluster) |>
+  slice_head(n = 1) |>
+  ungroup()
+
+# pseudobulk cell types and draw a heatmap
+mouse_brain <- ScaleData(mouse_brain, features = top_motifs$gene)
+avg <- AverageExpression(
+  mouse_brain,
+  assays = "bacha",
+  layer = "scale.data",
+  features = top_motifs$gene
+)$bacha
+
+pseudo <- CreateSeuratObject(CreateAssay5Object(data = avg), assay = "bacha")
+Idents(pseudo) <- factor(colnames(avg), levels = colnames(avg))
+pseudo <- ScaleData(pseudo, features = rownames(avg))
+
+DoHeatmap(pseudo, top_motifs$gene, draw.lines = FALSE) +
+  scale_fill_distiller(type = "div", palette = 5, name = "Scaled\nactivity")
+```
+
 <details>
   <summary>**Session Info**</summary>
 
