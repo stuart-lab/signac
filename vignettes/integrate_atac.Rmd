@@ -11,12 +11,12 @@ mem.maxVSize(vsize = 10e9)
 ```
 
 Here we demonstrate the integration of multiple single-cell chromatin datasets
-derived from human PBMCs. One dataset was generated using the 10x Genomics
-multiome technology, and includes DNA accessibility and gene expression information
+derived from human PBMCs. Two datasets were generated using the 10x Genomics
+multiome technology, and include DNA accessibility and gene expression information
 for each cell. The other dataset was profiled using 10x Genomics scATAC-seq,
 and includes DNA accessibility data only.
 
-We will integrate the two datasets together using the shared DNA accessibility
+We will integrate the three datasets together using the shared DNA accessibility
 assay, using tools available in the Seurat package. Furthermore, we will
 demonstrate transferring both continuous (gene expression) and categorical
 (cell labels) information from a reference to a query single-cell chromatin
@@ -28,10 +28,15 @@ dataset.
 The PBMC multiome and scATAC-seq data can be downloaded from the 10x website:
 
 ```{bash eval=FALSE}
-# multiome
+# multiome: PBMC granulocyte-sorted 10k
 wget https://cf.10xgenomics.com/samples/cell-arc/1.0.0/pbmc_granulocyte_sorted_10k/pbmc_granulocyte_sorted_10k_filtered_feature_bc_matrix.h5
 wget https://cf.10xgenomics.com/samples/cell-arc/1.0.0/pbmc_granulocyte_sorted_10k/pbmc_granulocyte_sorted_10k_atac_fragments.tsv.gz
 wget https://cf.10xgenomics.com/samples/cell-arc/1.0.0/pbmc_granulocyte_sorted_10k/pbmc_granulocyte_sorted_10k_atac_fragments.tsv.gz.tbi
+
+# multiome: PBMC 10k, Chromium X
+wget https://cf.10xgenomics.com/samples/cell-arc/2.0.0/10k_PBMC_Multiome_nextgem_Chromium_X/10k_PBMC_Multiome_nextgem_Chromium_X_filtered_feature_bc_matrix.h5
+wget https://cf.10xgenomics.com/samples/cell-arc/2.0.0/10k_PBMC_Multiome_nextgem_Chromium_X/10k_PBMC_Multiome_nextgem_Chromium_X_atac_fragments.tsv.gz
+wget https://cf.10xgenomics.com/samples/cell-arc/2.0.0/10k_PBMC_Multiome_nextgem_Chromium_X/10k_PBMC_Multiome_nextgem_Chromium_X_atac_fragments.tsv.gz.tbi
 
 # scATAC
 wget https://cf.10xgenomics.com/samples/cell-atac/2.1.0/10k_pbmc_ATACv2_nextgem_Chromium_Controller/10k_pbmc_ATACv2_nextgem_Chromium_Controller_filtered_peak_bc_matrix.h5
@@ -63,7 +68,7 @@ pbmc.atac <- qs2::qs_read("pbmc_vignette/pbmc.qs2")
 An important first step in any integrative analysis of single-cell chromatin data
 is to ensure that the same features are measured in each dataset. Here, we
 quantify the multiome peaks in the ATAC dataset to ensure that there are common features
-across the two datasets. See the [merge vignette](merging.html) for more
+across the datasets. See the [merge vignette](merging.html) for more
 information about merging chromatin assays.
 
 ```{r message=FALSE, warning=FALSE}
@@ -85,22 +90,25 @@ DefaultAssay(pbmc.atac) <- "ATAC"
 pbmc.atac <- FindTopFeatures(pbmc.atac, min.cutoff = 10)
 pbmc.atac <- RunTFIDF(pbmc.atac)
 pbmc.atac <- RunSVD(pbmc.atac)
+
+# remove the unused "peaks" assay from the ATAC object
+pbmc.atac[['peaks']] <- NULL
 ```
 
 Next we can merge the multiome and scATAC datasets together and observe that
-there is a difference between them that appears to be due to the batch
-(experiment and technology-specific variation).
+there are differences between the datasets that appear to be due to the batch
+(experiment and technology-specific variation). This includes differences between
+the two multiome samples, as well as between the multiome and scATAC-seq data.
 
 ```{r message=FALSE, warning=FALSE}
 # first add dataset-identifying metadata
 pbmc.atac$dataset <- "ATAC"
-pbmc.multi$dataset <- "Multiome"
+pbmc.multi$dataset <- paste("Multiome", pbmc.multi$sample)
 
 # merge
 pbmc.combined <- merge(pbmc.atac, pbmc.multi)
 
 # process the combined dataset
-pbmc.combined <- JoinLayers(pbmc.combined)
 pbmc.combined <- FindTopFeatures(pbmc.combined, min.cutoff = 10)
 pbmc.combined <- RunTFIDF(pbmc.combined)
 pbmc.combined <- RunSVD(pbmc.combined)
@@ -110,25 +118,32 @@ p1 <- DimPlot(pbmc.combined, group.by = "dataset")
 
 ## Integration
 
-To find integration anchors between the two datasets, we need to project them into
+To find integration anchors between the datasets, we need to project them into
 a shared low-dimensional space. To do this, we'll use reciprocal LSI projection
 (projecting each dataset into the others LSI space) by setting `reduction="rlsi"`.
-For more information about the data integration methods in Seurat, see our recent
+The multiome object contains two samples, so we first split it by sample so that
+each multiome sample is integrated as a separate dataset.
+For more information about the data integration methods in Seurat, see our 
 [paper](https://doi.org/10.1016/j.cell.2019.05.031)
 and the [Seurat website](https://satijalab.org/seurat/).
 
-Rather than integrating the normalized data matrix, as is typically done for 
-scRNA-seq data, we'll integrate the low-dimensional cell embeddings (the LSI
-coordinates) across the datasets using the `IntegrateEmbeddings()` function.
-This is much better suited to scATAC-seq data,
+Rather than integrating a normalized data matrix, we'll integrate the
+low-dimensional cell embeddings (the LSI coordinates) across the datasets using
+the `IntegrateEmbeddings()` function. This is much better suited to scATAC-seq data,
 as we typically have a very sparse matrix with a large number of features. Note 
 that this requires that we first compute an uncorrected LSI embedding using the
 merged dataset (as we did above).
 
 ```{r message=FALSE, warning=FALSE}
-# find integration anchors
+# split the multiome data by sample, keeping only the ATAC assay and LSI
+multi.list <- SplitObject(
+  object = DietSeurat(pbmc.multi, assays = "ATAC", dimreducs = "lsi"),
+  split.by = "sample"
+)
+
+# find integration anchors between all datasets
 integration.anchors <- FindIntegrationAnchors(
-  object.list = list(pbmc.multi, pbmc.atac),
+  object.list = c(multi.list, pbmc.atac),
   anchor.features = rownames(pbmc.multi),
   reduction = "rlsi",
   dims = 2:30
@@ -155,7 +170,7 @@ in the dataset while retaining the cell-type-specific (biological) variation.
 (p1 + ggtitle("Merged")) | (p2 + ggtitle("Integrated"))
 ```
 
-Here we've demonstrated the integration method using two datasets, but the same
+Here we've demonstrated the integration method using three datasets, but the same
 workflow can be applied to integrate any number of datasets.
 
 ## Reference mapping
